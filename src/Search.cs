@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-
-using System.Text;
-
-using Key = System.UInt64;
+﻿using Key = System.UInt64;
 using Bitboard = System.UInt64;
 using Move = System.Int32;
 using File = System.Int32;
@@ -21,40 +16,73 @@ using ScaleFactor = System.Int32;
 using Phase = System.Int32;
 using NodeType = System.Int32;
 
-using System.Diagnostics;
-using System.Runtime.CompilerServices;
-
 namespace Portfish
 {
+    using System;
+    using System.Collections.Generic;
+    using System.Diagnostics;
+    using System.Runtime.CompilerServices;
+    using System.Text;
+
     /// The Stack struct keeps track of the information we need to remember from
     /// nodes shallower and deeper in the tree during the search. Each search thread
-    /// has its own array of Stack objects, indexed by the current ply.
+    /// has its own array of Stack objects, indexed by the current ply.Start with a small aspiration window and, in case of fail high/low,
+             // research with bigger wind
     internal struct Stack
     {
         internal SplitPoint sp;
+
         internal int ply;
-        internal Move currentMove;
-        internal Move excludedMove;
-        internal Move killers0;
-        internal Move killers1;
-        internal Depth reduction;
-        internal Value eval;
-        internal Value evalMargin;
+
+        internal int currentMove;
+
+        internal int excludedMove;
+
+        internal int killers0;
+
+        internal int killers1;
+
+        internal int reduction;
+
+        internal int staticEval;
+
+        internal int evalMargin;
+
         internal int skipNullMove;
     };
 
     /// The LimitsType struct stores information sent by GUI about available time
     /// to search the current move, maximum depth/time, if we are in analysis mode
     /// or if we have to ponder while is our opponent's side to move.
-
     internal sealed class LimitsType
     {
-        internal LimitsType() { time[0] = 0; time[1]=1; inc[0] = 0; inc[1]=0; movesToGo = 0; movetime = 0; depth = 0; nodes = 0; infinite = 0; ponder = false; }
-        internal bool use_time_management() { return (movetime + depth + nodes + infinite) == 0; }
-        internal readonly int[] time = new int[2];
-        internal readonly int[] inc = new int[2];
-        internal int movesToGo, movetime, depth, nodes, infinite;
+        internal readonly int[] inc = new int[ColorC.COLOR_NB];
+
+        internal readonly int[] time = new int[ColorC.COLOR_NB];
+
+        internal int movesToGo, movetime, depth, nodes, infinite, mate;
+
         internal bool ponder;
+
+        internal LimitsType()
+        {
+            this.time[0] = 0;
+            this.time[1] = 1;
+            this.inc[0] = 0;
+            this.inc[1] = 0;
+            this.movesToGo = 0;
+            this.movetime = 0;
+            this.depth = 0;
+            this.nodes = 0;
+            this.mate = 0;
+            this.infinite = 0;
+            this.ponder = false;
+        }
+
+        internal bool use_time_management()
+        {
+            return (this.mate + this.movetime + this.depth + this.nodes + this.infinite) == 0;
+        }
     };
 
     // RootMove struct is used for moves at the root of the tree. For each root
@@ -63,15 +91,17 @@ namespace Portfish
     // all non-pv moves.
     internal sealed class RootMove
     {
-        internal Value score;
-        internal Value prevScore;
-        internal readonly List<Move> pv = new List<Move>();
+        internal readonly List<int> pv = new List<int>();
 
-        internal RootMove(Move m)
+        internal int prevScore;
+
+        internal int score;
+
+        internal RootMove(int m)
         {
-            score = prevScore = -ValueC.VALUE_INFINITE;
-            pv.Add(m);
-            pv.Add(MoveC.MOVE_NONE);
+            this.score = this.prevScore = -ValueC.VALUE_INFINITE;
+            this.pv.Add(m);
+            this.pv.Add(MoveC.MOVE_NONE);
         }
 
         /// RootMove::extract_pv_from_tt() builds a PV by adding moves from the TT table.
@@ -80,35 +110,37 @@ namespace Portfish
         /// long PV to print that is important for position analysis.
         internal void extract_pv_from_tt(Position pos)
         {
-            StateInfoArray sia = StateInfoArrayBroker.GetObject();
+            var sia = StateInfoArrayBroker.GetObject();
 
-            int stPos = 0;
+            var stPos = 0;
             TTEntry tte;
-            int ply = 1;
-            Move m = pv[0];
+            bool tteHasValue;
+            var ply = 0;
+            var m = this.pv[0];
 
-            Debug.Assert(m != MoveC.MOVE_NONE && pos.is_pseudo_legal(m));
-
-            pv.Clear();
-            pv.Add(m);
-            pos.do_move(m, sia.state[stPos++]);
-
-            UInt32 ttePos = 0;
-
-            while (TT.probe(pos.key(), ref ttePos, out tte)
-               && (m = tte.move()) != MoveC.MOVE_NONE // Local copy, TT entry could change
-               && pos.is_pseudo_legal(m)
-               && pos.pl_move_is_legal(m, pos.pinned_pieces())
-               && ply < Constants.MAX_PLY
-               && (!pos.is_draw(false) || ply < 2))
+            this.pv.Clear();
+            
+            uint ttePos = 0;
+            do
             {
-                pv.Add(m);
-                pos.do_move(m, sia.state[stPos++]);
-                ply++;
-            }
-            pv.Add(MoveC.MOVE_NONE);
+                this.pv.Add(m);
 
-            do pos.undo_move(pv[--ply]); while (ply != 0);
+                Debug.Assert(pos.move_is_legal(pv[ply]));
+                pos.do_move(pv[ply++], sia.state[stPos++]);
+                tteHasValue = TT.probe(pos.key(), ref ttePos, out tte);
+            } while (tteHasValue
+                    && pos.is_pseudo_legal(m = tte.move()) // Local copy, TT could change
+                    && pos.pl_move_is_legal(m, pos.pinned_pieces())
+                    && ply < Constants.MAX_PLY
+                    && (!pos.is_draw(false) || ply < 2));
+            ;
+            
+            this.pv.Add(MoveC.MOVE_NONE); // Must be zero-terminating
+
+            while (ply != 0)
+            {
+                pos.undo_move(this.pv[--ply]);
+            }
 
             StateInfoArrayBroker.Free();
         }
@@ -118,37 +150,120 @@ namespace Portfish
         // first, even if the old TT entries have been overwritten.
         internal void insert_pv_in_tt(Position pos)
         {
-            StateInfoArray sia = StateInfoArrayBroker.GetObject();
+            var sia = StateInfoArrayBroker.GetObject();
 
-            int stPos = 0;
+            var stPos = 0;
             TTEntry tte;
             bool tteHasValue;
-            Key k;
-            Value v, m = ValueC.VALUE_NONE;
-            int ply = 0;
-            UInt32 ttePos = 0;
-
-            Debug.Assert(pv[ply] != MoveC.MOVE_NONE && pos.is_pseudo_legal(pv[ply]));
-
+            
+            int v, m = 0;
+            var ply = 0;
+            uint ttePos = 0;
+            
             do
             {
-                k = pos.key();
-                tteHasValue = TT.probe(k, ref ttePos, out tte);
+                tteHasValue = TT.probe(pos.key(), ref ttePos, out tte);
 
-                // Don't overwrite existing correct entries
-                if ((!tteHasValue) || tte.move() != pv[ply])
+                if ((!tteHasValue) || tte.move() != this.pv[ply]) // Don't overwrite existing correct entries
                 {
-                    v = (pos.in_check() ? ValueC.VALUE_NONE : Evaluate.do_evaluate(false, pos, ref m));
-                    TT.store(k, ValueC.VALUE_NONE, Bound.BOUND_NONE, DepthC.DEPTH_NONE, pv[ply], v, m);
-                }
-                pos.do_move(pv[ply], sia.state[stPos++]);
-            } while (pv[++ply] != MoveC.MOVE_NONE);
+                    if (pos.in_check())
+                    {
+                        v = m = ValueC.VALUE_NONE;
+                    }
+                    else
+                    {
+                        v = Evaluate.do_evaluate(false, pos, ref m);
+                    }
 
-            do pos.undo_move(pv[--ply]); while (ply != 0);
+                    TT.store(pos.key(), ValueC.VALUE_NONE, Bound.BOUND_NONE, DepthC.DEPTH_NONE, this.pv[ply], v, m);
+                }
+
+                Debug.Assert(pos.move_is_legal(pv[ply]));
+                pos.do_move(this.pv[ply++], sia.state[stPos++]);
+            }
+            while (this.pv[ply] != MoveC.MOVE_NONE);
+
+            while (ply != 0)
+            {
+                pos.undo_move(this.pv[--ply]);
+            }
 
             StateInfoArrayBroker.Free();
         }
     };
+
+    // When playing with strength handicap choose best move among the MultiPV set
+    // using a statistical rule dependent on 'level'. Idea by Heinz van Saanen.
+    internal class Skill : IDisposable
+    {
+        internal Skill(int l)
+        {
+            level = l;
+        }
+
+        public void Dispose()
+        {
+            if (enabled()) // Swap best PV line with the sub-optimal one
+            {
+                var bestpos = Search.find(Search.RootMoves, 0, Search.RootMoves.Count, best != 0 ? best : pick_move());
+                var temp = Search.RootMoves[0];
+                Search.RootMoves[0] = Search.RootMoves[bestpos];
+                Search.RootMoves[bestpos] = temp;
+            }
+        }
+
+        internal bool enabled()
+        {
+            return level < 20;
+        }
+
+        internal bool time_to_pick(int depth)
+        {
+            return depth == 1 + level;
+        }
+
+        internal Move pick_move()
+        {
+            // PRNG sequence should be not deterministic
+            for (var i = Math.Abs(DateTime.Now.Millisecond % 50); i > 0; i--)
+            {
+                Search.rk.rand();
+            }
+
+            // RootMoves are already sorted by score in descending order
+            var variance = Math.Min(Search.RootMoves[0].score - Search.RootMoves[Search.PVSize - 1].score, Constants.PawnValueMidgame);
+            var weakness = 120 - 2 * level;
+            var max_s = -ValueC.VALUE_INFINITE;
+            best = MoveC.MOVE_NONE;
+
+            // Choose best move. For each move score we add two terms both dependent on
+            // weakness, one deterministic and bigger for weaker moves, and one random,
+            // then we choose the move with the resulting highest score.
+            for (var i = 0; i < Search.PVSize; i++)
+            {
+                var s = Search.RootMoves[i].score;
+
+                // Don't allow crazy blunders even at very low skills
+                if (i > 0 && Search.RootMoves[i - 1].score > s + 2 * Constants.PawnValueMidgame)
+                {
+                    break;
+                }
+
+                // This is our magic formula
+                s += (weakness * (Search.RootMoves[0].score - s) + variance * (int)(Search.rk.rand() % (ulong)weakness)) / 128;
+
+                if (s > max_s)
+                {
+                    max_s = s;
+                    best = Search.RootMoves[i].pv[0];
+                }
+            }
+            return best;
+        }
+
+        int level;
+        Move best = MoveC.MOVE_NONE;
+    }
 
     internal static class Search
     {
@@ -156,48 +271,32 @@ namespace Portfish
 
         /// The SignalsType struct stores volatile flags updated during the search
         /// typically in an async fashion, for instance to stop the search by the GUI.
-        internal static volatile bool SignalsStopOnPonderhit = false, SignalsFirstRootMove = false, SignalsStop = false, SignalsFailedLowAtRoot = false;
+        internal static volatile bool SignalsStopOnPonderhit, SignalsFirstRootMove, SignalsStop, SignalsFailedLowAtRoot;
 
         #endregion
 
         internal static LimitsType Limits = new LimitsType();
+
         internal static readonly List<RootMove> RootMoves = new List<RootMove>();
+
         internal static Stopwatch SearchTime = new Stopwatch();
+
         internal static Stopwatch lastInfoTime = new Stopwatch();
-        internal static readonly Position RootPosition = new Position();
+
+        internal static readonly Position RootPos = new Position();
+
         internal static readonly RKISS rk = new RKISS();
 
-        /// Constants
-
-        // Lookup table to check if a Piece is a slider and its access function
-        internal static readonly bool[] Slidings = new bool[18] { false, false, false, true, true, true, false, false, false, false, false, true, true, true, false, false, false, false };
-        internal static bool piece_is_slider(Piece p) { return Slidings[p]; }
-
-        // Maximum depth for razoring
-        const Depth RazorDepth = 4 * DepthC.ONE_PLY;
-
         // Dynamic razoring margin based on depth
-        internal static Value razor_margin(Depth d) { return (0x200 + 0x10 * (int)(d)); }
-
-        // Maximum depth for use of dynamic threat detection when null move fails low
-        internal const Depth ThreatDepth = 5 * DepthC.ONE_PLY;
-
-        // Minimum depth for use of internal iterative deepening
-        internal static readonly Depth[] IIDDepth = new Depth[] { 8 * DepthC.ONE_PLY, 5 * DepthC.ONE_PLY };
-
-        // At Non-PV nodes we do an internal iterative deepening search
-        // when the static evaluation is bigger then beta - IIDMargin.
-        internal const Value IIDMargin = (0x100);
-
-        // Minimum depth for use of singular extension
-        internal static readonly Depth[] SingularExtensionDepth = new Depth[] { 8 * DepthC.ONE_PLY, 6 * DepthC.ONE_PLY };
-
-        // Futility margin for quiescence search
-        internal const Value FutilityMarginQS = (0x80);
+        internal static int razor_margin(int d)
+        {
+            return (0x200 + 0x10 * d);
+        }
 
         // Futility lookup tables (initialized at startup) and their access functions
-        internal static readonly Value[][] FutilityMargins = new Value[16][]; // [depth][moveNumber] 16, 64
-        internal static readonly int[] FutilityMoveCounts = new int[32];    // [depth]
+        internal static readonly int[][] FutilityMargins = new int[16][]; // [depth][moveNumber] 16, 64
+
+        internal static readonly int[] FutilityMoveCounts = new int[32]; // [depth]
 
         // Reduction lookup tables (initialized at startup) and their access function
         private static readonly sbyte[][][] Reductions = new sbyte[2][][]; // [pv][depth][moveNumber] 2, 64, 64
@@ -205,74 +304,43 @@ namespace Portfish
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        internal static Value futility_margin(Depth d, int mn)
+
+        internal static int futility_margin(int d, int mn)
         {
-            return d < 7 * DepthC.ONE_PLY ? FutilityMargins[Math.Max(d, 1)][Math.Min(mn, 63)]
-                                   : 2 * ValueC.VALUE_INFINITE;
+            return d < 7 * DepthC.ONE_PLY
+                       ? FutilityMargins[Math.Max(d, 1)][Math.Min(mn, 63)]
+                       : 2 * ValueC.VALUE_INFINITE;
         }
 
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        internal static int futility_move_count(Depth d)
-        {
-            return d < 16 * DepthC.ONE_PLY ? FutilityMoveCounts[d] : Constants.MAX_MOVES;
-        }
 
-#if AGGR_INLINE
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-#endif
-        internal static Depth reduction(bool PvNode, Depth d, int mn)
+        internal static int reduction(bool PvNode, int d, int mn)
         {
-            return (Depth)Reductions[PvNode ? 1 : 0][Math.Min((d) / DepthC.ONE_PLY, 63)][Math.Min(mn, 63)];
+            return Reductions[PvNode ? 1 : 0][Math.Min((d) / DepthC.ONE_PLY, 63)][Math.Min(mn, 63)];
         }
-
-        // Easy move margin. An easy move candidate must be at least this much
-        // better than the second best move.
-        const Value EasyMoveMargin = (0x150);
 
         // This is the minimum interval in msec between two check_time() calls
-        const int TimerResolution = 5;
+        private const int TimerResolution = 5;
 
         /// Namespace variables
-        static int MultiPV, UCIMultiPV, PVIdx; // was UInt64
-        static int BestMoveChanges;
-        static int SkillLevel;
-        static bool SkillLevelEnabled, Chess960;
-        static readonly History H = new History();
+        internal static int PVSize, PVIdx; // was UInt64
 
-        // is_dangerous() checks whether a move belongs to some classes of known
-        // 'dangerous' moves so that we avoid to prune it.
-        static bool is_dangerous(Position pos, Move m, bool captureOrPromotion)
-        {
-            // Test for a pawn pushed to 7th or a passed pawn move
-            if ((pos.board[((m >> 6) & 0x3F)] & 7) == PieceTypeC.PAWN)
-            {
-                Color c = pos.sideToMove;
-                if (Utils.relative_rank_CS(c, (m & 0x3F)) == RankC.RANK_7
-                    ||
-                    (((pos.byTypeBB[PieceTypeC.PAWN] & pos.byColorBB[c ^ 1]) & Utils.PassedPawnMask[c][(m & 0x3F)]) == 0)
-                    )
-                    return true;
-            }
+        private static int BestMoveChanges;
 
-            // Test for a capture that triggers a pawn endgame
-            if (captureOrPromotion
-                && (pos.board[m & 0x3F] & 7) != PieceTypeC.PAWN
-                && ((m & (3 << 14)) == 0)
-                && (pos.st.npMaterialWHITE + pos.st.npMaterialBLACK - Position.PieceValueMidgame[pos.board[m & 0x3F]] == ValueC.VALUE_ZERO)
-                )
-                return true;
+        private static readonly History H = new History();
 
-            return false;
-        }
+        private static int[] DrawValue = new int[ColorC.COLOR_NB];
+
+        internal static int RootColor;
 
         internal static void init()
         {
             SearchTime.Start();
             lastInfoTime.Start();
 
-            int d;  // depth (ONE_PLY == 2)
+            int d; // depth (ONE_PLY == 2)
             int hd; // half depth (ONE_PLY == 1)
             int mc; // moveCount
 
@@ -287,10 +355,10 @@ namespace Portfish
                 {
                     for (mc = 1; mc < 64; mc++)
                     {
-                        double pvRed = Math.Log((double)(hd)) * Math.Log((double)(mc)) / 3.0;
-                        double nonPVRed = 0.33 + Math.Log((double)(hd)) * Math.Log((double)(mc)) / 2.25;
-                        Reductions[1][hd][mc] = (sbyte)(pvRed >= 1.0 ? Math.Floor(pvRed * (int)(DepthC.ONE_PLY)) : 0);
-                        Reductions[0][hd][mc] = (sbyte)(nonPVRed >= 1.0 ? Math.Floor(nonPVRed * (int)(DepthC.ONE_PLY)) : 0);
+                        var pvRed = Math.Log(hd) * Math.Log(mc) / 3.0;
+                        var nonPVRed = 0.33 + Math.Log(hd) * Math.Log(mc) / 2.25;
+                        Reductions[1][hd][mc] = (sbyte)(pvRed >= 1.0 ? Math.Floor(pvRed * DepthC.ONE_PLY) : 0);
+                        Reductions[0][hd][mc] = (sbyte)(nonPVRed >= 1.0 ? Math.Floor(nonPVRed * DepthC.ONE_PLY) : 0);
                     }
                 }
             }
@@ -298,44 +366,48 @@ namespace Portfish
             // Init futility margins array
             for (d = 0; d < 16; d++)
             {
-                FutilityMargins[d] = new Value[64];
+                FutilityMargins[d] = new int[64];
                 if (d != 0)
                 {
                     for (mc = 0; mc < 64; mc++)
                     {
-                        FutilityMargins[d][mc] = (112 * (int)(Math.Log((double)(d * d) / 2) / Math.Log(2.0) + 1.001) - 8 * mc + 45);
+                        FutilityMargins[d][mc] = (112 * (int)(Math.Log((double)(d * d) / 2) / Math.Log(2.0) + 1.001)
+                                                  - 8 * mc + 45);
                     }
                 }
             }
 
             // Init futility move count array
             for (d = 0; d < 32; d++)
+            {
                 FutilityMoveCounts[d] = (int)(3.001 + 0.25 * Math.Pow(d, 2.0));
+            }
         }
 
         /// Search::perft() is our utility to verify move generation. All the leaf nodes
         /// up to the given depth are generated and counted and the sum returned.
-        internal static Int64 perft(Position pos, Depth depth)
+        internal static long perft(Position pos, int depth)
         {
-            StateInfo st = new StateInfo();
-            Int64 cnt = 0;
+            var st = new StateInfo();
+            long cnt = 0;
 
-            MList mlist = MListBroker.GetObject(); mlist.pos = 0;
+            var mlist = MListBroker.GetObject();
+            mlist.pos = 0;
             Movegen.generate_legal(pos, mlist.moves, ref mlist.pos);
 
             // At the last ply just return the number of moves (leaf nodes)
             if (depth == DepthC.ONE_PLY)
             {
-                int retval = mlist.pos;
+                var retval = mlist.pos;
                 MListBroker.Free();
                 return retval;
             }
 
-            CheckInfo ci = CheckInfoBroker.GetObject();
+            var ci = CheckInfoBroker.GetObject();
             ci.CreateCheckInfo(pos);
-            for (int i = 0; i < mlist.pos; ++i)
+            for (var i = 0; i < mlist.pos; ++i)
             {
-                MoveStack ms = mlist.moves[i];
+                var ms = mlist.moves[i];
                 pos.do_move(ms.move, st, ci, pos.move_gives_check(ms.move, ci));
                 cnt += perft(pos, depth - DepthC.ONE_PLY);
                 pos.undo_move(ms.move);
@@ -351,21 +423,25 @@ namespace Portfish
         {
             if (stack.Count > 0)
             {
-                string squareFromString = stack.Pop();
+                var squareFromString = stack.Pop();
 
-                StateInfo st = new StateInfo();
-                MList mlist = MListBroker.GetObject(); mlist.pos = 0;
+                var st = new StateInfo();
+                var mlist = MListBroker.GetObject();
+                mlist.pos = 0;
                 Movegen.generate_legal(pos, mlist.moves, ref mlist.pos);
 
-                bool firstOne = true;
-                for (int i = 0; i < mlist.pos; ++i)
+                var firstOne = true;
+                for (var i = 0; i < mlist.pos; ++i)
                 {
-                    MoveStack ms = mlist.moves[i];
-                    Move m = ms.move;
-                    Square from = ((m >> 6) & 0x3F);
+                    var ms = mlist.moves[i];
+                    var m = ms.move;
+                    var from = ((m >> 6) & 0x3F);
                     if (Utils.square_to_string(from) == squareFromString)
                     {
-                        if (!firstOne) { Plug.Write(" "); }
+                        if (!firstOne)
+                        {
+                            Plug.Write(" ");
+                        }
                         Plug.Write(Utils.move_to_uci(m, false));
                         firstOne = false;
                     }
@@ -377,258 +453,332 @@ namespace Portfish
 
         /// Search::think() is the external interface to Stockfish's search, and is
         /// called by the main thread when the program receives the UCI 'go' command. It
-        /// searches from RootPosition and at the end prints the "bestmove" to output.
+        /// searches from RootPos and at the end prints the "bestmove" to output.
         internal static void think()
         {
-            Position pos = RootPosition;
-            Chess960 = pos.chess960;
             //SearchTime.Restart();
-            Evaluate.RootColor = pos.sideToMove;
-            TimeMgr.init(Limits, pos.startpos_ply_counter(), pos.sideToMove);
-            TT.new_search();
-            H.clear();
+            RootColor = RootPos.sideToMove;
+            TimeMgr.init(Limits, RootPos.startpos_ply_counter(), RootColor);
 
+            MaterialEntry e;
+            RootPos.this_thread().materialTable.probe(RootPos, out e);
+            
             if (RootMoves.Count == 0)
             {
-                Plug.Write("info depth 0 score ");
-                Plug.Write(score_to_uci(pos.in_check() ? -ValueC.VALUE_MATE : ValueC.VALUE_DRAW));
-                Plug.Write(Constants.endl);
-
                 RootMoves.Add(new RootMove(MoveC.MOVE_NONE));
+
+                Plug.Write("info depth 0 score ");
+                Plug.Write(score_to_uci(RootPos.in_check() ? -ValueC.VALUE_MATE : ValueC.VALUE_DRAW));
+                Plug.Write(Constants.endl);
+                
                 goto finalize;
             }
 
-            if ((bool.Parse(OptionMap.Instance["OwnBook"].v)) && (Limits.infinite == 0))
+            if ((bool.Parse(OptionMap.Instance["OwnBook"].v)) && (Limits.infinite == 0) && (Limits.mate == 0))
             {
-                Move bookMove = Book.probe(pos, OptionMap.Instance["Book File"].v, bool.Parse(OptionMap.Instance["Best Book Move"].v));
+                var bookMove = PolyglotBook.probe(
+                    RootPos,
+                    OptionMap.Instance["Book File"].v,
+                    bool.Parse(OptionMap.Instance["Best Book Move"].v));
                 if ((bookMove != 0) && Utils.existRootMove(RootMoves, bookMove))
                 {
-                    int bestpos = find(RootMoves, 0, RootMoves.Count, bookMove);
-                    RootMove temp = RootMoves[0];
+                    var bestpos = find(RootMoves, 0, RootMoves.Count, bookMove);
+                    var temp = RootMoves[0];
                     RootMoves[0] = RootMoves[bestpos];
                     RootMoves[bestpos] = temp;
                     goto finalize;
                 }
             }
 
-            UCIMultiPV = Int32.Parse(OptionMap.Instance["MultiPV"].v);
-            SkillLevel = Int32.Parse(OptionMap.Instance["Skill Level"].v);
+            if (int.Parse(OptionMap.Instance["Contempt Factor"].v) != 0 && !bool.Parse(OptionMap.Instance["UCI_AnalyseMode"].v))
+            {
+                int cf = int.Parse(OptionMap.Instance["Contempt Factor"].v) * Constants.PawnValueMidgame / 100; // In centipawns
+                cf = cf * e.game_phase() / PhaseC.PHASE_MIDGAME; // Scale down with phase
+                DrawValue[RootColor] = ValueC.VALUE_DRAW - cf;
+                DrawValue[1 - RootColor] = ValueC.VALUE_DRAW + cf;
+            }
+            else
+            {
+                DrawValue[ColorC.WHITE] = DrawValue[ColorC.BLACK] = ValueC.VALUE_DRAW;
+            }
 
-            // Do we have to play with skill handicap? In this case enable MultiPV that
-            // we will use behind the scenes to retrieve a set of possible moves.
-            SkillLevelEnabled = (SkillLevel < 20);
-            MultiPV = (SkillLevelEnabled ? Math.Max(UCIMultiPV, (Int32)4) : UCIMultiPV);
-
-            UInt32 ttSize = UInt32.Parse(OptionMap.Instance["Hash"].v);
-            if (TT.size != ttSize)
+            var ttSize = uint.Parse(OptionMap.Instance["Hash"].v);
+            if (TT.hashMask != ttSize)
             {
                 TT.set_size(ttSize);
             }
 
-            Threads.wake_up();
+            // Reset and wake up the threads
+            for (var i = 0; i < Threads.size(); i++)
+            {
+                Threads.threads[i].maxPly = 0;
+            }
+
+            //TODO: using commented code engine does not take input
+            Threads.sleepWhileIdle = false;//bool.Parse(OptionMap.Instance["Use Sleeping Threads"].v);
 
             // Set best timer interval to avoid lagging under time pressure. Timer is
             // used to check for remaining available thinking time.
-            if (Limits.use_time_management())
-                Threads.set_timer(Math.Min(100, Math.Max(TimeMgr.available_time() / 16, TimerResolution)));
-            else
-                Threads.set_timer(100);
+            Threads.timer_thread().msec = /* Hack: we use maxPly to set timer interval */
+                    Limits.use_time_management() ? Math.Min(100, Math.Max(TimeMgr.available_time() / 16, TimerResolution)) :
+                             (Limits.nodes != 0) ? 2 * TimerResolution : 100;
+
+            Threads.timer_thread().notify_one(); // Wake up the recurring timer
 
             // We're ready to start searching. Call the iterative deepening loop function
-            id_loop(pos);
+            id_loop(RootPos);
 
             // Stop timer and send all the slaves to sleep, if not already sleeping
-            Threads.set_timer(0); // Stop timer
-            Threads.sleep();
+            Threads.timer_thread().msec = 0; // Stop the timer
 
-        finalize:
+            Threads.sleepWhileIdle = true; // Send idle threads to sleep
+
+            finalize:
 
             // When we reach max depth we arrive here even without Signals.stop is raised,
             // but if we are pondering or in infinite search, we shouldn't print the best
             // move before we are told to do so.
             if (!SignalsStop && (Limits.ponder || (Limits.infinite != 0)))
-                pos.this_thread().wait_for_stop_or_ponderhit();
+            {
+                // Thread::wait_for() set the thread to sleep until condition 'b' turns true
+                SignalsStopOnPonderhit = true;
+                ThreadHelper.lock_grab(RootPos.this_thread().sleepLock);
+
+                while (!SignalsStop)
+                {
+                    ThreadHelper.cond_wait(RootPos.this_thread().sleepCond, RootPos.this_thread().sleepLock);
+                }
+
+                ThreadHelper.lock_release(RootPos.this_thread().sleepLock);
+            }
 
             // Best move could be MOVE_NONE when searching on a stalemate position
             Plug.Write("bestmove ");
-            Plug.Write(Utils.move_to_uci(RootMoves[0].pv[0], Chess960));
+            Plug.Write(Utils.move_to_uci(RootMoves[0].pv[0], RootPos.chess960));
             Plug.Write(" ponder ");
-            Plug.Write(Utils.move_to_uci(RootMoves[0].pv[1], Chess960));
+            Plug.Write(Utils.move_to_uci(RootMoves[0].pv[1], RootPos.chess960));
             Plug.Write(Constants.endl);
         }
 
         // id_loop() is the main iterative deepening loop. It calls search() repeatedly
         // with increasing depth until the allocated thinking time has been consumed,
         // user stops the search, or the maximum search depth is reached.
-        static void id_loop(Position pos)
+        private static void id_loop(Position pos)
         {
-            LoopStack ls = LoopStackBroker.GetObject();
-            Stack[] ss = ls.ss;
+            var ls = LoopStackBroker.GetObject();
+            var ss = ls.ss;
 
-            int ssPos = 0;
+            var ssPos = 0;
             int depth, prevBestMoveChanges;
-            Value bestValue, alpha, beta, delta;
-            bool bestMoveNeverChanged = true;
-            Move skillBest = MoveC.MOVE_NONE;
-
+            int bestValue, alpha, beta, delta;
+            var bestMoveNeverChanged = true;
+            
             depth = BestMoveChanges = 0;
             bestValue = delta = -ValueC.VALUE_INFINITE;
             ss[ssPos].currentMove = MoveC.MOVE_NULL;
+            TT.new_search();
+            H.clear();
 
-            // Iterative deepening loop until requested to stop or target depth reached
-            while (!SignalsStop && ++depth <= Constants.MAX_PLY && ((Limits.depth == 0) || depth <= Limits.depth))
+            PVSize = int.Parse(OptionMap.Instance["MultiPV"].v);
+            using (var skill = new Skill(int.Parse(OptionMap.Instance["Skill Level"].v)))
             {
-                // Save last iteration's scores before first PV line is searched and all
-                // the move scores but the (new) PV are set to -VALUE_INFINITE.
-                for (int i = 0; i < RootMoves.Count; i++)
-                    RootMoves[i].prevScore = RootMoves[i].score;
 
-                prevBestMoveChanges = BestMoveChanges;
-                BestMoveChanges = 0;
-
-                // MultiPV loop. We perform a full root search for each PV line
-                for (PVIdx = 0; PVIdx < Math.Min(MultiPV, RootMoves.Count); PVIdx++)
+                // Do we have to play with skill handicap? In this case enable MultiPV search
+                // that we will use behind the scenes to retrieve a set of possible moves.
+                if (skill.enabled() && PVSize < 4)
                 {
-                    // Set aspiration window default width
-                    if (depth >= 5 && Math.Abs(RootMoves[PVIdx].prevScore) < ValueC.VALUE_KNOWN_WIN)
+                    PVSize = 4;
+                }
+                
+                PVSize = Math.Min(PVSize, RootMoves.Count);
+
+                // Iterative deepening loop until requested to stop or target depth reached
+                while (++depth <= Constants.MAX_PLY && !SignalsStop && ((Limits.depth == 0) || depth <= Limits.depth))
+                {
+                    // Save last iteration's scores before first PV line is searched and all
+                    // the move scores but the (new) PV are set to -VALUE_INFINITE.
+                    for (var i = 0; i < RootMoves.Count; i++)
                     {
-                        delta = 16;
-                        alpha = RootMoves[PVIdx].prevScore - delta;
-                        beta = RootMoves[PVIdx].prevScore + delta;
+                        RootMoves[i].prevScore = RootMoves[i].score;
                     }
-                    else
+
+                    prevBestMoveChanges = BestMoveChanges; // Only sensible when PVSize == 1
+                    BestMoveChanges = 0;
+
+                    // MultiPV loop. We perform a full root search for each PV line
+                    for (PVIdx = 0; PVIdx < PVSize; PVIdx++)
                     {
-                        alpha = -ValueC.VALUE_INFINITE;
-                        beta = ValueC.VALUE_INFINITE;
-                    }
-
-                    // Start with a small aspiration window and, in case of fail high/low,
-                    // research with bigger window until not failing high/low anymore.
-                    do
-                    {
-                        // Search starts from ss+1 to allow referencing (ss-1). This is
-                        // needed by update gains and ss copy when splitting at Root.
-                        bestValue = search(NodeTypeC.Root, pos, ss, ssPos + 1, alpha, beta, depth * DepthC.ONE_PLY);
-
-                        // Bring to front the best move. It is critical that sorting is
-                        // done with a stable algorithm because all the values but the first
-                        // and eventually the new best one are set to -VALUE_INFINITE and
-                        // we want to keep the same order for all the moves but the new
-                        // PV that goes to the front. Note that in case of MultiPV search
-                        // the already searched PV lines are preserved.
-                        Utils.sort(RootMoves, PVIdx, RootMoves.Count);
-                        //sort<RootMove>(RootMoves.begin() + PVIdx, RootMoves.end());
-
-                        // In case we have found an exact score and we are going to leave
-                        // the fail high/low loop then reorder the PV moves, otherwise
-                        // leave the last PV move in its position so to be searched again.
-                        // Of course this is needed only in MultiPV search.
-                        if ((PVIdx != 0) && bestValue > alpha && bestValue < beta)
+                        // Set aspiration window default width
+                        if (depth >= 5 && Math.Abs(RootMoves[PVIdx].prevScore) < ValueC.VALUE_KNOWN_WIN)
                         {
-                            Utils.sort(RootMoves, 0, PVIdx);
+                            delta = 16;
+                            alpha = RootMoves[PVIdx].prevScore - delta;
+                            beta = RootMoves[PVIdx].prevScore + delta;
+                        }
+                        else
+                        {
+                            alpha = -ValueC.VALUE_INFINITE;
+                            beta = ValueC.VALUE_INFINITE;
                         }
 
-                        // Write PV back to transposition table in case the relevant
-                        // entries have been overwritten during the search.
-                        for (int i = 0; i <= PVIdx; i++)
-                            RootMoves[i].insert_pv_in_tt(pos);
+                        // Start with a small aspiration window and, in case of fail high/low,
+                        // research with bigger window until not failing high/low anymore.
+                        while (true)
+                        {
+                            // Search starts from ss+1 to allow referencing (ss-1). This is
+                            // needed by update gains and ss copy when splitting at Root.
+                            bestValue = search(NodeTypeC.Root, pos, ss, ssPos + 1, alpha, beta, depth * DepthC.ONE_PLY);
 
-                        // If search has been stopped exit the aspiration window loop.
-                        // Sorting and writing PV back to TT is safe becuase RootMoves
-                        // is still valid, although refers to previous iteration.
-                        if (SignalsStop)
-                            break;
+                            // Bring to front the best move. It is critical that sorting is
+                            // done with a stable algorithm because all the values but the first
+                            // and eventually the new best one are set to -VALUE_INFINITE and
+                            // we want to keep the same order for all the moves but the new
+                            // PV that goes to the front. Note that in case of MultiPV search
+                            // the already searched PV lines are preserved.
+                            Utils.sort(RootMoves, PVIdx, RootMoves.Count);
+                            //sort<RootMove>(RootMoves.begin() + PVIdx, RootMoves.end());
 
-                        // Send full PV info to GUI if we are going to leave the loop or
-                        // if we have a fail high/low and we are deep in the search.
-                        if ((bestValue > alpha && bestValue < beta) || SearchTime.ElapsedMilliseconds > 2000)
+                            // Write PV back to transposition table in case the relevant
+                            // entries have been overwritten during the search.
+                            for (var i = 0; i <= PVIdx; i++)
+                            {
+                                RootMoves[i].insert_pv_in_tt(pos);
+                            }
+
+                            // If search has been stopped return immediately. Sorting and
+                            // writing PV back to TT is safe becuase RootMoves is still
+                            // valid, although refers to previous iteration.
+                            if (SignalsStop)
+                            {
+                                LoopStackBroker.Free(ls);
+                                return;
+                            }
+
+                            // In case of failing high/low increase aspiration window and
+                            // research, otherwise exit the loop.
+                            if (bestValue > alpha && bestValue < beta)
+                            {
+                                break;
+                            }
+
+                            // Give some update (without cluttering the UI) before to research
+                            if (SearchTime.ElapsedMilliseconds > 3000)
+                            {
+                                pv_info_to_uci(pos, depth, alpha, beta);
+                            }
+
+                            if (Math.Abs(bestValue) >= ValueC.VALUE_KNOWN_WIN)
+                            {
+                                alpha = -ValueC.VALUE_INFINITE;
+                                beta = ValueC.VALUE_INFINITE;
+                            }
+                            else if (bestValue >= beta)
+                            {
+                                beta += delta;
+                                delta += delta / 2;
+                            }
+                            else
+                            {
+                                SignalsFailedLowAtRoot = true;
+                                SignalsStopOnPonderhit = false;
+
+                                alpha -= delta;
+                                delta += delta / 2;
+                            }
+
+                            Debug.Assert(alpha >= -ValueC.VALUE_INFINITE && beta <= ValueC.VALUE_INFINITE);
+                        }
+
+                        // Sort the PV lines searched so far and update the GUI
+                        Utils.sort(RootMoves, 0, PVIdx + 1);
+
+                        if (PVIdx + 1 == PVSize || SearchTime.ElapsedMilliseconds > 3000)
+                        {
                             pv_info_to_uci(pos, depth, alpha, beta);
-
-                        // In case of failing high/low increase aspiration window and
-                        // research, otherwise exit the fail high/low loop.
-                        if (bestValue >= beta)
-                        {
-                            beta += delta;
-                            delta += delta / 2;
                         }
-                        else if (bestValue <= alpha)
-                        {
-                            SignalsFailedLowAtRoot = true;
-                            SignalsStopOnPonderhit = false;
+                    }
 
-                            alpha -= delta;
-                            delta += delta / 2;
-                        }
-                        else
-                            break;
-
-                        Debug.Assert(alpha >= -ValueC.VALUE_INFINITE && beta <= ValueC.VALUE_INFINITE);
-
-                    } while (Math.Abs(bestValue) < ValueC.VALUE_KNOWN_WIN);
-                }
-
-                // Skills: Do we need to pick now the best move ?
-                if (SkillLevelEnabled && depth == 1 + SkillLevel)
-                    skillBest = do_skill_level();
-
-                // Filter out startup noise when monitoring best move stability
-                if (depth > 2 && (BestMoveChanges != 0))
-                    bestMoveNeverChanged = false;
-
-                // Do we have time for the next iteration? Can we stop searching now?
-                if (!SignalsStop && !SignalsStopOnPonderhit && Limits.use_time_management())
-                {
-                    bool stop = false; // Local variable, not the volatile Signals.stop
-
-                    // Take in account some extra time if the best move has changed
-                    if (depth > 4 && depth < 50)
-                        TimeMgr.pv_instability(BestMoveChanges, prevBestMoveChanges);
-
-                    // Stop search if most of available time is already consumed. We
-                    // probably don't have enough time to search the first move at the
-                    // next iteration anyway.
-                    if (SearchTime.ElapsedMilliseconds > (TimeMgr.available_time() * 62) / 100)
-                        stop = true;
-
-                    // Stop search early if one move seems to be much better than others
-                    if (depth >= 12
-                        && !stop
-                        && ((bestMoveNeverChanged && (pos.captured_piece_type() != 0))
-                            || SearchTime.ElapsedMilliseconds > (TimeMgr.available_time() * 40) / 100))
+                    // Do we need to pick now the sub-optimal best move ?
+                    if (skill.enabled() && skill.time_to_pick(depth))
                     {
-                        Value rBeta = bestValue - EasyMoveMargin;
-                        ss[ssPos + 1].excludedMove = RootMoves[0].pv[0];
-                        ss[ssPos + 1].skipNullMove = 1;
-                        Value v = search(NodeTypeC.NonPV, pos, ss, ssPos + 1, rBeta - 1, rBeta, (depth - 3) * DepthC.ONE_PLY);
-                        ss[ssPos + 1].skipNullMove = 0;
-                        ss[ssPos + 1].excludedMove = MoveC.MOVE_NONE;
+                        skill.pick_move();
+                    }
 
-                        if (v < rBeta)
+                    // Filter out startup noise when monitoring best move stability
+                    if (depth > 2 && (BestMoveChanges != 0))
+                    {
+                        bestMoveNeverChanged = false;
+                    }
+
+                    // Do we have found a "mate in x"?
+                    if (Limits.mate != 0
+                            && bestValue >= ValueC.VALUE_MATE_IN_MAX_PLY
+                            && ValueC.VALUE_MATE - bestValue <= 2 * Limits.mate)
+                    {
+                        SignalsStop = true;
+                    }
+
+                    // Do we have time for the next iteration? Can we stop searching now?
+                    if (Limits.use_time_management() && !SignalsStopOnPonderhit)
+                    {
+                        var stop = false; // Local variable, not the volatile Signals.stop
+
+                        // Take in account some extra time if the best move has changed
+                        if (depth > 4 && depth < 50 && PVSize == 1)
+                        {
+                            TimeMgr.pv_instability(BestMoveChanges, prevBestMoveChanges);
+                        }
+
+                        // Stop search if most of available time is already consumed. We
+                        // probably don't have enough time to search the first move at the
+                        // next iteration anyway.
+                        if (SearchTime.ElapsedMilliseconds > (TimeMgr.available_time() * 62) / 100)
+                        {
                             stop = true;
-                    }
+                        }
 
-                    if (stop)
-                    {
-                        // If we are allowed to ponder do not stop the search now but
-                        // keep pondering until GUI sends "ponderhit" or "stop".
-                        if (Limits.ponder)
-                            SignalsStopOnPonderhit = true;
-                        else
-                            SignalsStop = true;
+                        // Stop search early if one move seems to be much better than others
+                        if (depth >= 12 
+                            && !stop
+                            && PVSize == 1
+                            && ((bestMoveNeverChanged && (pos.captured_piece_type() != 0))
+                                || SearchTime.ElapsedMilliseconds > (TimeMgr.available_time() * 40) / 100))
+                        {
+                            var rBeta = bestValue - 2 * Constants.PawnValueMidgame;
+                            ss[ssPos + 1].excludedMove = RootMoves[0].pv[0];
+                            ss[ssPos + 1].skipNullMove = 1;
+                            var v = search(
+                                NodeTypeC.NonPV,
+                                pos,
+                                ss,
+                                ssPos + 1,
+                                rBeta - 1,
+                                rBeta,
+                                (depth - 3) * DepthC.ONE_PLY);
+                            ss[ssPos + 1].skipNullMove = 0;
+                            ss[ssPos + 1].excludedMove = MoveC.MOVE_NONE;
+
+                            if (v < rBeta)
+                            {
+                                stop = true;
+                            }
+                        }
+
+                        if (stop)
+                        {
+                            // If we are allowed to ponder do not stop the search now but
+                            // keep pondering until GUI sends "ponderhit" or "stop".
+                            if (Limits.ponder)
+                            {
+                                SignalsStopOnPonderhit = true;
+                            }
+                            else
+                            {
+                                SignalsStop = true;
+                            }
+                        }
                     }
                 }
-            }
-
-            // When using skills swap best PV line with the sub-optimal one
-            if (SkillLevelEnabled)
-            {
-                if (skillBest == MoveC.MOVE_NONE) // Still unassigned ?
-                    skillBest = do_skill_level();
-
-                int bestpos = find(RootMoves, 0, RootMoves.Count, skillBest);
-                RootMove temp = RootMoves[0];
-                RootMoves[0] = RootMoves[bestpos];
-                RootMoves[bestpos] = temp;
             }
 
             LoopStackBroker.Free(ls);
@@ -640,88 +790,82 @@ namespace Portfish
         // search, and searched the first move before splitting, we don't have to repeat
         // all this work again. We also don't need to store anything to the hash table
         // here: This is taken care of after we return from the split point.
-        internal static Value search(NodeType NT, Position pos, Stack[] ss, int ssPos, Value alpha, Value beta, Depth depth)
+        internal static int search(int NT, Position pos, Stack[] ss, int ssPos, int alpha, int beta, int depth)
         {
-            bool PvNode = (NT == NodeTypeC.PV || NT == NodeTypeC.Root || NT == NodeTypeC.SplitPointPV || NT == NodeTypeC.SplitPointRoot);
-            bool SpNode = (NT == NodeTypeC.SplitPointPV || NT == NodeTypeC.SplitPointNonPV || NT == NodeTypeC.SplitPointRoot);
-            bool RootNode = (NT == NodeTypeC.Root || NT == NodeTypeC.SplitPointRoot);
+            var PvNode = (NT == NodeTypeC.PV || NT == NodeTypeC.Root || NT == NodeTypeC.SplitPointPV
+                          || NT == NodeTypeC.SplitPointRoot);
+            var SpNode = (NT == NodeTypeC.SplitPointPV || NT == NodeTypeC.SplitPointNonPV
+                          || NT == NodeTypeC.SplitPointRoot);
+            var RootNode = (NT == NodeTypeC.Root || NT == NodeTypeC.SplitPointRoot);
 
             Debug.Assert(alpha >= -ValueC.VALUE_INFINITE && alpha < beta && beta <= ValueC.VALUE_INFINITE);
-            Debug.Assert((alpha == beta - 1) || PvNode);
+            Debug.Assert((PvNode || alpha == beta - 1));
             Debug.Assert(depth > DepthC.DEPTH_ZERO);
 
-            MovesSearched ms = MovesSearchedBroker.GetObject();
-            Move[] movesSearched = ms.movesSearched;
+            var ms = MovesSearchedBroker.GetObject();
+            var movesSearched = ms.movesSearched;
 
             StateInfo st = null;
-            TTEntry tte = TT.StaticEntry;
-            bool tteHasValue = false;
-            UInt32 ttePos = 0;
-            Key posKey = 0;
-            Move ttMove, move, excludedMove, bestMove, threatMove;
-            Depth ext, newDepth;
-            Bound bt;
-            Value bestValue, value, oldAlpha, ttValue;
-            Value refinedValue, nullValue, futilityBase, futilityValue;
-            bool isPvMove, inCheck, singularExtensionNode, givesCheck;
+            var tte = TT.StaticEntry;
+            var tteHasValue = false;
+            uint ttePos = 0;
+            ulong posKey = 0;
+            int ttMove, move, excludedMove, bestMove, threatMove;
+            int ext, newDepth;
+            int bestValue, value, ttValue;
+            int eval = 0, nullValue, futilityValue;
+            bool inCheck, givesCheck, pvMove, singularExtensionNode;
             bool captureOrPromotion, dangerous, doFullDepthSearch;
             int moveCount = 0, playedMoveCount = 0;
-            Thread thisThread = pos.this_thread();
             SplitPoint sp = null;
 
-            refinedValue = bestValue = value = -ValueC.VALUE_INFINITE;
-            oldAlpha = alpha;
-            inCheck = pos.in_check();
-            ss[ssPos].ply = ss[ssPos - 1].ply + 1;
-
-            // Used to send selDepth info to GUI
-            if (PvNode && thisThread.maxPly < ss[ssPos].ply)
-                thisThread.maxPly = ss[ssPos].ply;
-
             // Step 1. Initialize node
+            var thisThread = pos.this_thread();
+            //var threatExtension = false;
+            inCheck = pos.in_check();
+            
             if (SpNode)
             {
-                ttMove = excludedMove = MoveC.MOVE_NONE;
-                ttValue = ValueC.VALUE_ZERO;
-
                 sp = ss[ssPos].sp;
                 bestMove = sp.bestMove;
                 threatMove = sp.threatMove;
                 bestValue = sp.bestValue;
-                moveCount = sp.moveCount; // Lock must be held here
+                ttMove = excludedMove = MoveC.MOVE_NONE;
+                ttValue = ValueC.VALUE_NONE;
 
-                Debug.Assert(bestValue > -ValueC.VALUE_INFINITE && moveCount > 0);
+                Debug.Assert(sp.bestValue > -ValueC.VALUE_INFINITE && sp.moveCount > 0);
 
                 goto split_point_start;
             }
-            else
+
+            bestValue = -ValueC.VALUE_INFINITE;
+            ss[ssPos].currentMove = threatMove = ss[ssPos + 1].excludedMove = bestMove = MoveC.MOVE_NONE;
+            ss[ssPos].ply = ss[ssPos - 1].ply + 1;
+            ss[ssPos + 1].skipNullMove = 0;
+            ss[ssPos + 1].reduction = DepthC.DEPTH_ZERO;
+            ss[ssPos + 2].killers0 = ss[ssPos + 2].killers1 = MoveC.MOVE_NONE;
+
+            // Used to send selDepth info to GUI
+            if (PvNode && thisThread.maxPly < ss[ssPos].ply)
             {
-                ss[ssPos].currentMove = threatMove = ss[ssPos + 1].excludedMove = bestMove = MoveC.MOVE_NONE;
-                ss[ssPos + 1].skipNullMove = 0; ss[ssPos + 1].reduction = DepthC.DEPTH_ZERO;
-                ss[ssPos + 2].killers0 = ss[ssPos + 2].killers1 = MoveC.MOVE_NONE;
+                thisThread.maxPly = ss[ssPos].ply;
             }
-
-            // Step 2. Check for aborted search and immediate draw
-            // Enforce node limit here. FIXME: This only works with 1 search thread.
-            if ((Limits.nodes != 0) && pos.nodes >= Limits.nodes)
-                SignalsStop = true;
-
-            if ((SignalsStop
-                 || pos.is_draw(false)
-                 || ss[ssPos].ply > Constants.MAX_PLY) && !RootNode)
-            {
-                MovesSearchedBroker.Free();
-                return ValueC.VALUE_DRAW;
-            }
-
-            // Step 3. Mate distance pruning. Even if we mate at the next move our score
-            // would be at best mate_in(ss[ssPos].ply+1), but if alpha is already bigger because
-            // a shorter mate was found upward in the tree then there is no need to search
-            // further, we will never beat current alpha. Same logic but with reversed signs
-            // applies also in the opposite condition of being mated instead of giving mate,
-            // in this case return a fail-high score.
+            
             if (!RootNode)
             {
+                // Step 2. Check for aborted search and immediate draw
+                if ((SignalsStop || pos.is_draw(false) || ss[ssPos].ply > Constants.MAX_PLY))
+                {
+                    MovesSearchedBroker.Free();
+                    return DrawValue[pos.sideToMove];
+                }
+
+                // Step 3. Mate distance pruning. Even if we mate at the next move our score
+                // would be at best mate_in(ss->ply+1), but if alpha is already bigger because
+                // a shorter mate was found upward in the tree then there is no need to search
+                // further, we will never beat current alpha. Same logic but with reversed signs
+                // applies also in the opposite condition of being mated instead of giving mate,
+                // in this case return a fail-high score.
                 alpha = Math.Max(Utils.mated_in(ss[ssPos].ply), alpha);
                 beta = Math.Min(Utils.mate_in(ss[ssPos].ply + 1), beta);
                 if (alpha >= beta)
@@ -738,21 +882,26 @@ namespace Portfish
             posKey = (excludedMove != 0) ? pos.exclusion_key() : pos.key();
             tteHasValue = TT.probe(posKey, ref ttePos, out tte);
             ttMove = RootNode ? RootMoves[PVIdx].pv[0] : tteHasValue ? tte.move() : MoveC.MOVE_NONE;
-            ttValue = tteHasValue ? value_from_tt(tte.value(), ss[ssPos].ply) : ValueC.VALUE_ZERO;
+            ttValue = tteHasValue ? value_from_tt(tte.value(), ss[ssPos].ply) : ValueC.VALUE_NONE;
 
             // At PV nodes we check for exact scores, while at non-PV nodes we check for
             // a fail high/low. Biggest advantage at probing at PV nodes is to have a
             // smooth experience in analysis mode. We don't probe at Root nodes otherwise
             // we should also update RootMoveList to avoid bogus output.
-            if (!RootNode && tteHasValue && (PvNode ? tte.depth() >= depth && tte.type() == Bound.BOUND_EXACT
-                                            : can_return_tt(tte, depth, ttValue, beta)))
+            if (!RootNode 
+                && tteHasValue 
+                && tte.depth() >= depth
+                && ttValue != ValueC.VALUE_NONE // Only in case of TT access race
+                && (PvNode ? tte.type() == Bound.BOUND_EXACT 
+                            : ttValue >= beta ? ((tte.type() & Bound.BOUND_LOWER) != 0 )
+                                              : ((tte.type() & Bound.BOUND_UPPER) != 0)))
             {
-                TT.entries[ttePos].set_generation(TT.generation);
+                Debug.Assert(ttValue != ValueC.VALUE_NONE); // Due to depth > DEPTH_NONE
+
+                TT.table[ttePos].set_generation(TT.generation);
                 ss[ssPos].currentMove = ttMove; // Can be MOVE_NONE
 
-                if (ttValue >= beta
-                    && (ttMove != 0)
-                    && !pos.is_capture_or_promotion(ttMove)
+                if (ttValue >= beta && (ttMove != 0) && !pos.is_capture_or_promotion(ttMove)
                     && ttMove != ss[ssPos].killers0)
                 {
                     ss[ssPos].killers1 = ss[ssPos].killers0;
@@ -763,44 +912,59 @@ namespace Portfish
                 return ttValue;
             }
 
-            // Step 5. Evaluate the position statically and update parent's gain statistics
+            // Step 5. Evaluate the position statically and update parentSplitPoint's gain statistics
             if (inCheck)
-                ss[ssPos].eval = ss[ssPos].evalMargin = ValueC.VALUE_NONE;
+            {
+                ss[ssPos].staticEval = ss[ssPos].evalMargin = eval = ValueC.VALUE_NONE;
+            }
             else if (tteHasValue)
             {
-                Debug.Assert(tte.static_value() != ValueC.VALUE_NONE);
-                ss[ssPos].eval = tte.static_value();
-                ss[ssPos].evalMargin = tte.static_value_margin();
-                refinedValue = refine_eval(tte, ttValue, ss[ssPos].eval);
+                // Never assume anything on values stored in TT
+                if ((ss[ssPos].staticEval = eval = tte.eval_value()) == ValueC.VALUE_NONE
+                    || (ss[ssPos].evalMargin = tte.eval_margin()) == ValueC.VALUE_NONE)
+                {
+                    eval = ss[ssPos].staticEval = Evaluate.do_evaluate(false, pos, ref ss[ssPos].evalMargin);
+                }
+
+                // Can ttValue be used as a better position evaluation?
+                if (ttValue != ValueC.VALUE_NONE)
+                {
+                    if ((((tte.type() & Bound.BOUND_LOWER) != 0) && ttValue > eval)
+                        || (((tte.type() & Bound.BOUND_UPPER) != 0) && ttValue < eval))
+                    {
+                        eval = ttValue;
+                    }
+                }
             }
             else
             {
-                refinedValue = ss[ssPos].eval = Evaluate.do_evaluate(false, pos, ref ss[ssPos].evalMargin);
-                TT.store(posKey, ValueC.VALUE_NONE, Bound.BOUND_NONE, DepthC.DEPTH_NONE, MoveC.MOVE_NONE, ss[ssPos].eval, ss[ssPos].evalMargin);
+                eval = ss[ssPos].staticEval = Evaluate.do_evaluate(false, pos, ref ss[ssPos].evalMargin);
+                TT.store(
+                    posKey,
+                    ValueC.VALUE_NONE,
+                    Bound.BOUND_NONE,
+                    DepthC.DEPTH_NONE,
+                    MoveC.MOVE_NONE,
+                    ss[ssPos].staticEval,
+                    ss[ssPos].evalMargin);
             }
 
-            // Update gain for the parent non-capture move given the static position
+            // Update gain for the parentSplitPoint non-capture move given the static position
             // evaluation before and after the move.
-            if ((move = ss[ssPos - 1].currentMove) != MoveC.MOVE_NULL
-                && ss[ssPos - 1].eval != ValueC.VALUE_NONE
-                && ss[ssPos].eval != ValueC.VALUE_NONE
-                && (pos.captured_piece_type() == 0)
-                && !Utils.is_special(move))
+            if ((move = ss[ssPos - 1].currentMove) != MoveC.MOVE_NULL && ss[ssPos - 1].staticEval != ValueC.VALUE_NONE
+                && ss[ssPos].staticEval != ValueC.VALUE_NONE && (pos.captured_piece_type() == 0) && Utils.type_of_move(move) == MoveTypeC.NORMAL)
             {
-                Square to = Utils.to_sq(move);
-                H.update_gain(pos.piece_on(to), to, -ss[ssPos - 1].eval - ss[ssPos].eval);
+                var to = Utils.to_sq(move);
+                H.update_gain(pos.piece_on(to), to, -ss[ssPos - 1].staticEval - ss[ssPos].staticEval);
             }
 
             // Step 6. Razoring (is omitted in PV nodes)
-            if (!PvNode && !inCheck
-                && depth < RazorDepth
-                && refinedValue + razor_margin(depth) < beta
-                && ttMove == MoveC.MOVE_NONE
-                && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY
+            if (!PvNode && !inCheck && depth < 4 * DepthC.ONE_PLY && eval + razor_margin(depth) < beta
+                && ttMove == MoveC.MOVE_NONE && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY
                 && !pos.pawn_on_7th(pos.sideToMove))
             {
-                Value rbeta = beta - razor_margin(depth);
-                Value v = qsearch(NodeTypeC.NonPV, pos, ss, ssPos, rbeta - 1, rbeta, DepthC.DEPTH_ZERO);
+                var rbeta = beta - razor_margin(depth);
+                var v = qsearch(NodeTypeC.NonPV, false, pos, ss, ssPos, rbeta - 1, rbeta, DepthC.DEPTH_ZERO);
                 if (v < rbeta)
                 {
                     // Logically we should return (v + razor_margin(depth)), but
@@ -813,63 +977,73 @@ namespace Portfish
             // Step 7. Static null move pruning (is omitted in PV nodes)
             // We're betting that the opponent doesn't have a move that will reduce
             // the score by more than futility_margin(depth) if we do a null move.
-            if (!PvNode && !inCheck
-                && (ss[ssPos].skipNullMove == 0)
-                && depth < RazorDepth
-                && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY
-                && refinedValue - futility_margin(depth, 0) >= beta
+            if (!PvNode && !inCheck && (ss[ssPos].skipNullMove == 0) && depth < 4 * DepthC.ONE_PLY
+                && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY && eval - FutilityMargins[depth][0] >= beta
                 && (pos.non_pawn_material(pos.sideToMove) != 0))
             {
                 MovesSearchedBroker.Free();
-                return refinedValue - futility_margin(depth, 0);
+                return eval - FutilityMargins[depth][0];
             }
 
             // Step 8. Null move search with verification search (is omitted in PV nodes)
-            if (!PvNode && !inCheck
-                && (ss[ssPos].skipNullMove == 0)
-                && depth > DepthC.ONE_PLY
-                && refinedValue >= beta
-                && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY
-                && (pos.non_pawn_material(pos.sideToMove) != 0))
+            if (!PvNode && !inCheck && (ss[ssPos].skipNullMove == 0) && depth > DepthC.ONE_PLY && eval >= beta
+                && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY && (pos.non_pawn_material(pos.sideToMove) != 0))
             {
                 ss[ssPos].currentMove = MoveC.MOVE_NULL;
 
                 // Null move dynamic reduction based on depth
-                int R = 3 + (depth >= 5 * DepthC.ONE_PLY ? depth / 8 : 0);
+                Depth R = 3 * DepthC.ONE_PLY + depth / 4;
 
                 // Null move dynamic reduction based on value
-                if (refinedValue - Constants.PawnValueMidgame > beta)
-                    R++;
+                if (eval - Constants.PawnValueMidgame > beta)
+                {
+                    R += DepthC.ONE_PLY;
+                }
 
-                if (st == null) { st = StateInfoBroker.GetObject(); }
-                pos.do_null_move(true, st);
+                if (st == null)
+                {
+                    st = StateInfoBroker.GetObject();
+                }
+                pos.do_null_move(st);
                 ss[ssPos + 1].skipNullMove = 1;
-                nullValue = depth - R * DepthC.ONE_PLY < DepthC.ONE_PLY ? -qsearch(NodeTypeC.NonPV, pos, ss, ssPos + 1, -beta, -alpha, DepthC.DEPTH_ZERO)
-                                                      : -search(NodeTypeC.NonPV, pos, ss, ssPos + 1, -beta, -alpha, depth - R * DepthC.ONE_PLY);
+                
+                nullValue = depth - R < DepthC.ONE_PLY ? -qsearch(NodeTypeC.NonPV, false, pos, ss, ssPos + 1, -beta, -alpha, DepthC.DEPTH_ZERO)
+                                      : -search(NodeTypeC.NonPV, pos, ss, ssPos + 1, -beta, -alpha, depth - R);
+
                 ss[ssPos + 1].skipNullMove = 0;
-                pos.do_null_move(false, st);
+                pos.undo_null_move(st);
 
                 if (nullValue >= beta)
                 {
                     // Do not return unproven mate scores
                     if (nullValue >= ValueC.VALUE_MATE_IN_MAX_PLY)
+                    {
                         nullValue = beta;
+                    }
 
                     if (depth < 6 * DepthC.ONE_PLY)
                     {
-                        if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+                        if (st != null)
+                        {
+                            st.previous = null;
+                            StateInfoBroker.Free();
+                        }
                         MovesSearchedBroker.Free();
                         return nullValue;
                     }
 
                     // Do verification search at high depths
                     ss[ssPos].skipNullMove = 1;
-                    Value v = search(NodeTypeC.NonPV, pos, ss, ssPos, alpha, beta, depth - R * DepthC.ONE_PLY);
+                    var v = search(NodeTypeC.NonPV, pos, ss, ssPos, alpha, beta, depth - R);
                     ss[ssPos].skipNullMove = 0;
 
                     if (v >= beta)
                     {
-                        if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+                        if (st != null)
+                        {
+                            st.previous = null;
+                            StateInfoBroker.Free();
+                        }
                         MovesSearchedBroker.Free();
                         return nullValue;
                     }
@@ -879,17 +1053,21 @@ namespace Portfish
                     // The null move failed low, which means that we may be faced with
                     // some kind of threat. If the previous move was reduced, check if
                     // the move that refuted the null move was somehow connected to the
-                    // move which was reduced. If a connection is found, return a fail
-                    // low score (which will cause the reduced move to fail high in the
-                    // parent node, which will trigger a re-search with full depth).
+                    // the move that refuted the null move was somehow connected to the
+                    // move which was reduced. If a connection is found extend moves that
+                    // defend against threat.
                     threatMove = ss[ssPos + 1].currentMove;
 
-                    if (depth < ThreatDepth
-                        && (ss[ssPos - 1].reduction != 0)
-                        && threatMove != MoveC.MOVE_NONE
-                        && connected_moves(pos, ss[ssPos - 1].currentMove, threatMove))
+                    if (depth < 5 * DepthC.ONE_PLY && (ss[ssPos - 1].reduction != 0) && threatMove != MoveC.MOVE_NONE
+                        && allows(pos, ss[ssPos - 1].currentMove, threatMove))
                     {
-                        if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+                        //threatExtension = true;
+                        
+                        if (st != null)
+                        {
+                            st.previous = null;
+                            StateInfoBroker.Free();
+                        }
                         MovesSearchedBroker.Free();
                         return beta - 1;
                     }
@@ -900,22 +1078,19 @@ namespace Portfish
             // If we have a very good capture (i.e. SEE > seeValues[captured_piece_type])
             // and a reduced search returns a value much above beta, we can (almost) safely
             // prune the previous move.
-            if (!PvNode && !inCheck
-                && excludedMove == MoveC.MOVE_NONE
-                && depth >= RazorDepth + DepthC.ONE_PLY
-                && (ss[ssPos].skipNullMove == 0)
-                && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY)
+            if (!PvNode && !inCheck && excludedMove == MoveC.MOVE_NONE && depth >= 4 * DepthC.ONE_PLY + DepthC.ONE_PLY
+                && (ss[ssPos].skipNullMove == 0) && Math.Abs(beta) < ValueC.VALUE_MATE_IN_MAX_PLY)
             {
-                Value rbeta = beta + 200;
-                Depth rdepth = depth - DepthC.ONE_PLY - 3 * DepthC.ONE_PLY;
+                var rbeta = beta + 200;
+                var rdepth = depth - DepthC.ONE_PLY - 3 * DepthC.ONE_PLY;
 
                 Debug.Assert(rdepth >= DepthC.ONE_PLY);
                 Debug.Assert(ss[ssPos - 1].currentMove != MoveC.MOVE_NONE);
                 Debug.Assert(ss[ssPos - 1].currentMove != MoveC.MOVE_NULL);
 
-                MovePicker mp2 = MovePickerBroker.GetObject();
+                var mp2 = MovePickerBroker.GetObject();
                 mp2.MovePickerC(pos, ttMove, H, pos.captured_piece_type());
-                CheckInfo ci2 = CheckInfoBroker.GetObject();
+                var ci2 = CheckInfoBroker.GetObject();
                 ci2.CreateCheckInfo(pos);
 
                 while ((move = mp2.next_move()) != MoveC.MOVE_NONE)
@@ -923,13 +1098,20 @@ namespace Portfish
                     if (pos.pl_move_is_legal(move, ci2.pinned))
                     {
                         ss[ssPos].currentMove = move;
-                        if (st == null) { st = StateInfoBroker.GetObject(); }
+                        if (st == null)
+                        {
+                            st = StateInfoBroker.GetObject();
+                        }
                         pos.do_move(move, st, ci2, pos.move_gives_check(move, ci2));
                         value = -search(NodeTypeC.NonPV, pos, ss, ssPos + 1, -rbeta, -rbeta + 1, rdepth);
                         pos.undo_move(move);
                         if (value >= rbeta)
                         {
-                            if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+                            if (st != null)
+                            {
+                                st.previous = null;
+                                StateInfoBroker.Free();
+                            }
                             CheckInfoBroker.Free();
                             MovePickerBroker.Free(mp2);
                             MovesSearchedBroker.Free();
@@ -943,11 +1125,10 @@ namespace Portfish
             }
 
             // Step 10. Internal iterative deepening
-            if (ttMove == MoveC.MOVE_NONE
-                && depth >= IIDDepth[PvNode ? 1 : 0]
-                && (PvNode || (!inCheck && ss[ssPos].eval + IIDMargin >= beta)))
+            if (ttMove == MoveC.MOVE_NONE && depth >= (PvNode ? 5 * DepthC.ONE_PLY : 8 * DepthC.ONE_PLY)
+                && (PvNode || (!inCheck && ss[ssPos].staticEval + 256 >= beta)))
             {
-                Depth d = (PvNode ? depth - 2 * DepthC.ONE_PLY : depth / 2);
+                var d = (PvNode ? depth - 2 * DepthC.ONE_PLY : depth / 2);
 
                 ss[ssPos].skipNullMove = 1;
                 search(PvNode ? NodeTypeC.PV : NodeTypeC.NonPV, pos, ss, ssPos, alpha, beta, d);
@@ -959,35 +1140,44 @@ namespace Portfish
             else
             {
                 // Re-read (needed as TTEntry is a struct in the port)
-                if ((tteHasValue) && (TT.entries[ttePos].key == tte.key)) { tte = TT.entries[ttePos]; }
+                if ((tteHasValue) && (TT.table[ttePos].key == tte.key))
+                {
+                    tte = TT.table[ttePos];
+                }
             }
 
-        split_point_start: // At split points actual search starts from here
+            split_point_start: // At split points actual search starts from here
 
-            MovePicker mp = MovePickerBroker.GetObject();
-            mp.MovePickerC(pos, ttMove, depth, H, ss[ssPos], PvNode ? -ValueC.VALUE_INFINITE : beta, SpNode ? ss[ssPos].sp.mp : null);
-            CheckInfo ci = CheckInfoBroker.GetObject();
+            var mp = MovePickerBroker.GetObject();
+            mp.MovePickerC(
+                pos,
+                ttMove,
+                depth,
+                H,
+                ss[ssPos],
+                PvNode ? -ValueC.VALUE_INFINITE : beta,
+                SpNode ? ss[ssPos].sp.movePicker : null);
+            var ci = CheckInfoBroker.GetObject();
             ci.CreateCheckInfo(pos);
-            futilityBase = ss[ssPos].eval + ss[ssPos].evalMargin;
-            singularExtensionNode = !RootNode
-                                   && !SpNode
-                                   && depth >= SingularExtensionDepth[PvNode ? 1 : 0]
-                                   && ttMove != MoveC.MOVE_NONE
-                                   && (excludedMove == 0) // Recursive singular search is not allowed
-                                   && ((tte.type() & Bound.BOUND_LOWER) != 0) // FIXME: uninitialized!
-                                   && tte.depth() >= depth - 3 * DepthC.ONE_PLY;
+            
+            value = bestValue; // Workaround a bogus 'uninitialized' warning under gcc
+            singularExtensionNode = !RootNode && !SpNode && depth >= (PvNode ? 6 * DepthC.ONE_PLY : 8 * DepthC.ONE_PLY)
+                                    && ttMove != MoveC.MOVE_NONE && (excludedMove == 0)
+                                    // Recursive singular search is not allowed
+                                    && ((tte.type() & Bound.BOUND_LOWER) != 0) // FIXME: uninitialized!
+                                    && tte.depth() >= depth - 3 * DepthC.ONE_PLY;
 
             // Step 11. Loop through moves
             // Loop through all pseudo-legal moves until no moves remain or a beta cutoff occurs
-            while (bestValue < beta
-                   && (move = mp.next_move()) != MoveC.MOVE_NONE
-                    && !thisThread.cutoff_occurred()
-                    && !SignalsStop)
+            while ((move = mp.next_move()) != MoveC.MOVE_NONE && !thisThread.cutoff_occurred()
+                   && !SignalsStop)
             {
                 Debug.Assert(Utils.is_ok_M(move));
 
                 if (move == excludedMove)
+                {
                     continue;
+                }
 
                 // At root obey the "searchmoves" option and skip moves not listed in Root
                 // Move List, as a consequence any illegal move is also skipped. In MultiPV
@@ -995,30 +1185,36 @@ namespace Portfish
 
                 // If we find none, it means !count
                 if (RootNode && (find(RootMoves, PVIdx, RootMoves.Count, move) == -1))
+                {
                     continue;
-
-                // At PV and SpNode nodes we want all moves to be legal since the beginning
-                if ((PvNode || SpNode) && !pos.pl_move_is_legal(move, ci.pinned))
-                    continue;
+                }
 
                 if (SpNode)
                 {
+                    // Shared counter cannot be decremented later if move turns out to be illegal
+                    if (!pos.pl_move_is_legal(move, ci.pinned))
+                    {
+                        continue;
+                    }
+
                     moveCount = ++sp.moveCount;
                     ThreadHelper.lock_release(sp.Lock);
                 }
                 else
+                {
                     moveCount++;
+                }
 
                 if (RootNode)
                 {
                     SignalsFirstRootMove = (moveCount == 1);
 
-                    if (thisThread == Threads.main_thread() && SearchTime.ElapsedMilliseconds > 2000)
+                    if (thisThread == Threads.main_thread() && SearchTime.ElapsedMilliseconds > 3000)
                     {
                         Plug.Write("info depth ");
                         Plug.Write((depth / DepthC.ONE_PLY).ToString());
                         Plug.Write(" currmove ");
-                        Plug.Write(Utils.move_to_uci(move, Chess960));
+                        Plug.Write(Utils.move_to_uci(move, pos.chess960));
                         Plug.Write(" nodes ");
                         Plug.Write(pos.nodes.ToString());
                         Plug.Write(" currmovenumber ");
@@ -1027,39 +1223,50 @@ namespace Portfish
                     }
                 }
 
-                isPvMove = (PvNode && moveCount <= 1);
+                ext = DepthC.DEPTH_ZERO;
                 captureOrPromotion = pos.is_capture_or_promotion(move);
                 givesCheck = pos.move_gives_check(move, ci);
-                dangerous = givesCheck || is_dangerous(pos, move, captureOrPromotion);
-                ext = DepthC.DEPTH_ZERO;
+                dangerous = givesCheck 
+                            || pos.is_passed_pawn_push(move)
+                            || Utils.type_of_move(move) == MoveTypeC.CASTLING
+                            || (captureOrPromotion // Entering a pawn endgame?
+                                    && Utils.type_of(pos.piece_on(Utils.to_sq(move))) != PieceTypeC.PAWN
+                                    && Utils.type_of_move(move) == MoveTypeC.NORMAL
+                                    && (pos.non_pawn_material(ColorC.WHITE) + pos.non_pawn_material(ColorC.BLACK) 
+                                        - Position.PieceValue[PhaseC.MG][pos.piece_on(Utils.to_sq(move))] == ValueC.VALUE_ZERO));
 
                 // Step 12. Extend checks and, in PV nodes, also dangerous moves
                 if (PvNode && dangerous)
+                {
                     ext = DepthC.ONE_PLY;
-
+                }
+                // else if (threatExtension && refutes(pos, move, threatMove))
+                // {
+                // ext = DepthC.ONE_PLY;
+                // }
                 else if (givesCheck && pos.see(move, true) >= 0)
+                {
                     ext = DepthC.ONE_PLY / 2;
+                }
 
                 // Singular extension search. If all moves but one fail low on a search of
                 // (alpha-s, beta-s), and just one fails high on (alpha, beta), then that move
                 // is singular and should be extended. To verify this we do a reduced search
                 // on all the other moves but the ttMove, if result is lower than ttValue minus
-                // a margin then we extend ttMove.
-                if (singularExtensionNode
-                    && (ext == 0)
-                    && move == ttMove
-                    && pos.pl_move_is_legal(move, ci.pinned))
+                // a margin then we extend ttreMove.
+                if (singularExtensionNode && move == ttMove && (ext == 0) && pos.pl_move_is_legal(move, ci.pinned))
                 {
-                    if (Math.Abs(ttValue) < ValueC.VALUE_KNOWN_WIN)
+                    Debug.Assert(ttValue != ValueC.VALUE_NONE);
+
+                    var rBeta = ttValue - depth;
+                    ss[ssPos].excludedMove = move;
+                    ss[ssPos].skipNullMove = 1;
+                    value = search(NodeTypeC.NonPV, pos, ss, ssPos, rBeta - 1, rBeta, depth / 2);
+                    ss[ssPos].skipNullMove = 0;
+                    ss[ssPos].excludedMove = MoveC.MOVE_NONE;
+                    if (value < rBeta)
                     {
-                        Value rBeta = ttValue - (int)(depth);
-                        ss[ssPos].excludedMove = move;
-                        ss[ssPos].skipNullMove = 1;
-                        value = search(NodeTypeC.NonPV, pos, ss, ssPos, rBeta - 1, rBeta, depth / 2);
-                        ss[ssPos].skipNullMove = 0;
-                        ss[ssPos].excludedMove = MoveC.MOVE_NONE;
-                        if (value < rBeta)
-                            ext = DepthC.ONE_PLY;
+                        ext = DepthC.ONE_PLY;
                     }
                 }
 
@@ -1067,19 +1274,22 @@ namespace Portfish
                 newDepth = depth - DepthC.ONE_PLY + ext;
 
                 // Step 13. Futility pruning (is omitted in PV nodes)
-                if (!PvNode && !inCheck
+                if (!PvNode
                     && !captureOrPromotion
-                    && !dangerous
+                    && !inCheck 
+                    && !dangerous 
                     && move != ttMove
-                    && (bestValue > ValueC.VALUE_MATED_IN_MAX_PLY || bestValue == -ValueC.VALUE_INFINITE)
-                    && !Utils.is_castle(move))
+                    && (bestValue > ValueC.VALUE_MATED_IN_MAX_PLY || (bestValue == -ValueC.VALUE_INFINITE && alpha > ValueC.VALUE_MATED_IN_MAX_PLY)))
                 {
                     // Move count based pruning
-                    if (moveCount >= futility_move_count(depth)
-                        && ((threatMove == 0) || !connected_threat(pos, move, threatMove)))
+                    if (depth < 16 * DepthC.ONE_PLY
+                        && moveCount >= FutilityMoveCounts[depth]
+                        && ((threatMove == 0) || !refutes(pos, move, threatMove)))
                     {
                         if (SpNode)
+                        {
                             ThreadHelper.lock_grab(sp.Lock);
+                        }
 
                         continue;
                     }
@@ -1087,57 +1297,65 @@ namespace Portfish
                     // Value based pruning
                     // We illogically ignore reduction condition depth >= 3*ONE_PLY for predicted depth,
                     // but fixing this made program slightly weaker.
-                    Depth predictedDepth = newDepth - reduction(PvNode, depth, moveCount);
-                    futilityValue = futilityBase + futility_margin(predictedDepth, moveCount)
-                                                 + H.gain(pos.piece_moved(move), Utils.to_sq(move));
+                    var predictedDepth = newDepth - reduction(PvNode, depth, moveCount);
+                    futilityValue = ss[ssPos].staticEval + ss[ssPos].evalMargin + futility_margin(predictedDepth, moveCount)
+                                    + H.gain(pos.piece_moved(move), Utils.to_sq(move));
 
                     if (futilityValue < beta)
                     {
                         if (SpNode)
+                        {
                             ThreadHelper.lock_grab(sp.Lock);
+                        }
 
                         continue;
                     }
 
                     // Prune moves with negative SEE at low depths
-                    if (predictedDepth < 2 * DepthC.ONE_PLY
-                        && pos.see(move, true) < 0)
+                    if (predictedDepth < 2 * DepthC.ONE_PLY && pos.see(move, true) < 0)
                     {
                         if (SpNode)
+                        {
                             ThreadHelper.lock_grab(sp.Lock);
+                        }
 
                         continue;
                     }
                 }
 
                 // Check for legality only before to do the move
-                if (!pos.pl_move_is_legal(move, ci.pinned))
+                if (!RootNode && !SpNode && !pos.pl_move_is_legal(move, ci.pinned))
                 {
                     moveCount--;
                     continue;
                 }
 
+                pvMove = (PvNode && moveCount == 1);
                 ss[ssPos].currentMove = move;
                 if (!SpNode && !captureOrPromotion && playedMoveCount < 64)
+                {
                     movesSearched[playedMoveCount++] = move;
+                }
 
                 // Step 14. Make the move
-                if (st == null) { st = StateInfoBroker.GetObject(); }
+                if (st == null)
+                {
+                    st = StateInfoBroker.GetObject();
+                }
                 pos.do_move(move, st, ci, givesCheck);
 
                 // Step 15. Reduced depth search (LMR). If the move fails high will be
                 // re-searched at full depth.
-                if (
-                    !isPvMove
-                    && !captureOrPromotion
+                if (depth > 3 * DepthC.ONE_PLY
+                    && !pvMove 
+                    && !captureOrPromotion 
                     && !dangerous
-                    && ss[ssPos].killers0 != move
-                    && ss[ssPos].killers1 != move
-                    && depth > 3 * DepthC.ONE_PLY
-                    && !Utils.is_castle(move))
+                    && move != ttMove
+                    && move != ss[ssPos].killers0
+                    && move != ss[ssPos].killers1)
                 {
                     ss[ssPos].reduction = reduction(PvNode, depth, moveCount);
-                    Depth d = Math.Max(newDepth - ss[ssPos].reduction, DepthC.ONE_PLY);
+                    var d = Math.Max(newDepth - ss[ssPos].reduction, DepthC.ONE_PLY);
                     alpha = SpNode ? sp.alpha : alpha;
 
                     value = -search(NodeTypeC.NonPV, pos, ss, ssPos + 1, -(alpha + 1), -alpha, d);
@@ -1146,23 +1364,27 @@ namespace Portfish
                     ss[ssPos].reduction = DepthC.DEPTH_ZERO;
                 }
                 else
-                    doFullDepthSearch = !isPvMove;
+                {
+                    doFullDepthSearch = !pvMove;
+                }
 
                 // Step 16. Full depth search, when LMR is skipped or fails high
                 if (doFullDepthSearch)
                 {
                     alpha = SpNode ? sp.alpha : alpha;
-                    value = newDepth < DepthC.ONE_PLY ? -qsearch(NodeTypeC.NonPV, pos, ss, ssPos + 1, -(alpha + 1), -alpha, DepthC.DEPTH_ZERO)
-                                               : -search(NodeTypeC.NonPV, pos, ss, ssPos + 1, -(alpha + 1), -alpha, newDepth);
+                    value = newDepth < DepthC.ONE_PLY 
+                            ? -qsearch(NodeTypeC.NonPV, givesCheck, pos, ss, ssPos + 1, -(alpha + 1), -alpha, DepthC.DEPTH_ZERO)
+                            : -search(NodeTypeC.NonPV, pos, ss, ssPos + 1, -(alpha + 1), -alpha, newDepth);
                 }
 
                 // Only for PV nodes do a full PV search on the first move or after a fail
                 // high, in the latter case search only if value < beta, otherwise let the
-                // parent node to fail low with value <= alpha and to try another move.
-                if (PvNode && (isPvMove || (value > alpha && (RootNode || value < beta))))
+                // parentSplitPoint node to fail low with value <= alpha and to try another move.
+                if (PvNode && (pvMove || (value > alpha && (RootNode || value < beta))))
                 {
-                    value = newDepth < DepthC.ONE_PLY ? -qsearch(NodeTypeC.PV, pos, ss, ssPos + 1, -beta, -alpha, DepthC.DEPTH_ZERO)
-                                               : -search(NodeTypeC.PV, pos, ss, ssPos + 1, -beta, -alpha, newDepth);
+                    value = newDepth < DepthC.ONE_PLY
+                                ? -qsearch(NodeTypeC.PV, givesCheck, pos, ss, ssPos + 1, -beta, -alpha, DepthC.DEPTH_ZERO)
+                                : -search(NodeTypeC.PV, pos, ss, ssPos + 1, -beta, -alpha, newDepth);
                 }
 
                 // Step 17. Undo move
@@ -1182,12 +1404,30 @@ namespace Portfish
                 // was aborted because the user interrupted the search or because we
                 // ran out of time. In this case, the return value of the search cannot
                 // be trusted, and we don't update the best move and/or PV.
-                if (RootNode && !SignalsStop)
+                if (SignalsStop || thisThread.cutoff_occurred())
                 {
-                    int rmPos = find(RootMoves, 0, RootMoves.Count, move);
+                    if (st != null)
+                    {
+                        st.previous = null;
+                        StateInfoBroker.Free();
+                    }
+                    CheckInfoBroker.Free();
+                    MovePickerBroker.Free(mp);
+                    MovesSearchedBroker.Free();
+
+                    return value; // To avoid returning VALUE_INFINITE
+                }
+
+                // Finished searching the move. If Signals.stop is true, the search
+                // was aborted because the user interrupted the search or because we
+                // ran out of time. In this case, the return value of the search cannot
+                // be trusted, and we don't update the best move and/or PV.
+                if (RootNode)
+                {
+                    var rmPos = find(RootMoves, 0, RootMoves.Count, move);
 
                     // PV move or new best move ?
-                    if (isPvMove || value > alpha)
+                    if (pvMove || value > alpha)
                     {
                         RootMoves[rmPos].score = value;
                         RootMoves[rmPos].extract_pv_from_tt(pos);
@@ -1195,47 +1435,72 @@ namespace Portfish
                         // We record how often the best move has been changed in each
                         // iteration. This information is used for time management: When
                         // the best move changes frequently, we allocate some more time.
-                        if (!isPvMove && MultiPV == 1)
+                        if (!pvMove)
+                        {
                             BestMoveChanges++;
+                        }
                     }
                     else
+                    {
                         // All other moves but the PV are set to the lowest value, this
                         // is not a problem when sorting becuase sort is stable and move
                         // position in the list is preserved, just the PV is pushed up.
                         RootMoves[rmPos].score = -ValueC.VALUE_INFINITE;
-
+                    }
                 }
 
                 if (value > bestValue)
                 {
                     bestValue = value;
-                    bestMove = move;
+                    if (SpNode) sp.bestValue = value;
 
-                    if (PvNode
-                        && value > alpha
-                        && value < beta) // We want always alpha < beta
-                        alpha = value;
-
-                    if (SpNode && !thisThread.cutoff_occurred())
+                    if (value > alpha)
                     {
-                        sp.bestValue = value;
-                        sp.bestMove = move;
-                        sp.alpha = alpha;
+                        bestMove = move;
+                        if (SpNode) sp.bestMove = move;
 
-                        if (value >= beta)
-                            sp.cutoff = true;
+                        if (PvNode && value < beta)
+                        {
+                            alpha = value; // Update alpha here! Always alpha < beta
+                            if (SpNode) sp.alpha = value;
+                        }
+                        else 
+                        {
+                            Debug.Assert(value >= beta); // Fail high
+
+                            if (SpNode) sp.cutoff = true;
+                            break;
+                        }
                     }
                 }
 
                 // Step 19. Check for split
-                if (!SpNode
-                  && depth >= Threads.min_split_depth()
-                  && bestValue < beta
-                  && Threads.available_slave_exists(thisThread)
-                  && !SignalsStop
-                  && !thisThread.cutoff_occurred())
+                if (!SpNode 
+                    && depth >= Threads.minimumSplitDepth 
+                    && Threads.available_slave(thisThread) != null
+                    && thisThread.splitPointsSize < Constants.MAX_SPLITPOINTS_PER_THREAD)
                 {
-                    bestValue = Threads.split(Constants.FakeSplit, pos, ss, ssPos, alpha, beta, bestValue, ref bestMove, depth, threatMove, moveCount, mp, NT);
+                    Debug.Assert(bestValue < beta);
+
+                    Threads.split(
+                        Constants.FakeSplit,
+                        pos,
+                        ss,
+                        ssPos,
+                        alpha,
+                        beta,
+                        ref bestValue,
+                        ref bestMove,
+                        depth,
+                        threatMove,
+                        moveCount,
+                        mp,
+                        NT);
+
+                    if (bestValue >= beta)
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -1243,62 +1508,72 @@ namespace Portfish
             // All legal moves have been searched and if there are no legal moves, it
             // must be mate or stalemate. Note that we can have a false positive in
             // case of Signals.stop or thread.cutoff_occurred() are set, but this is
-            // harmless because return value is discarded anyhow in the parent nodes.
+            // harmless because return value is discarded anyhow in the parentSplitPoint nodes.
             // If we are in a singular extension search then return a fail low score.
-            if (moveCount == 0)
+            // A split node has at least one move, the one tried before to be splitted.
+            if (!SpNode && moveCount == 0)
             {
-                if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+                if (st != null)
+                {
+                    st.previous = null;
+                    StateInfoBroker.Free();
+                }
                 CheckInfoBroker.Free();
                 MovePickerBroker.Free(mp);
                 MovesSearchedBroker.Free();
-                return (excludedMove != 0) ? oldAlpha : inCheck ? Utils.mated_in(ss[ssPos].ply) : ValueC.VALUE_DRAW;
+                return (excludedMove != 0) ? alpha : inCheck ? Utils.mated_in(ss[ssPos].ply) : DrawValue[pos.sideToMove];
             }
 
             // If we have pruned all the moves without searching return a fail-low score
             if (bestValue == -ValueC.VALUE_INFINITE)
             {
                 Debug.Assert(playedMoveCount == 0);
-                bestValue = oldAlpha;
+                bestValue = alpha;
             }
 
-            // Step 21. Update tables
-            // Update transposition table entry, killers and history
-            if (!SpNode && !SignalsStop && !thisThread.cutoff_occurred())
+            if (bestValue >= beta) // Failed high
             {
-                move = bestValue <= oldAlpha ? MoveC.MOVE_NONE : bestMove;
-                bt = bestValue <= oldAlpha ? Bound.BOUND_UPPER
-                     : bestValue >= beta ? Bound.BOUND_LOWER : Bound.BOUND_EXACT;
+                TT.store(
+                    posKey,
+                    value_to_tt(bestValue, ss[ssPos].ply),
+                    Bound.BOUND_LOWER,
+                    depth,
+                    bestMove,
+                    ss[ssPos].staticEval,
+                    ss[ssPos].evalMargin);
 
-                TT.store(posKey, value_to_tt(bestValue, ss[ssPos].ply), bt, depth, move, ss[ssPos].eval, ss[ssPos].evalMargin);
-
-                // Update killers and history for non capture cut-off moves
-                if (!inCheck
-                    && bestValue >= beta
-                    && !pos.is_capture_or_promotion(move)
-                    )
+                if (!pos.is_capture_or_promotion(bestMove) && !inCheck)
                 {
-                    if (move != ss[ssPos].killers0)
+                    if (bestMove != ss[ssPos].killers0)
                     {
                         ss[ssPos].killers1 = ss[ssPos].killers0;
-                        ss[ssPos].killers0 = move;
+                        ss[ssPos].killers0 = bestMove;
                     }
 
                     // Increase history value of the cut-off move
-                    Value bonus = (depth * depth);
-                    H.add(pos.piece_moved(move), Utils.to_sq(move), bonus);
+                    var bonus = (depth * depth);
+                    H.add(pos.piece_moved(bestMove), Utils.to_sq(bestMove), bonus);
 
                     // Decrease history of all the other played non-capture moves
-                    for (int i = 0; i < playedMoveCount - 1; i++)
+                    for (var i = 0; i < playedMoveCount - 1; i++)
                     {
-                        Move m = movesSearched[i];
+                        var m = movesSearched[i];
                         H.add(pos.piece_moved(m), Utils.to_sq(m), -bonus);
                     }
                 }
             }
+            else // Failed low or PV search
+            {
+                TT.store(posKey, value_to_tt(bestValue, ss[ssPos].ply), PvNode && bestMove != MoveC.MOVE_NONE ? Bound.BOUND_EXACT : Bound.BOUND_UPPER, depth, bestMove, ss[ssPos].staticEval, ss[ssPos].evalMargin);
+            }
 
             Debug.Assert(bestValue > -ValueC.VALUE_INFINITE && bestValue < ValueC.VALUE_INFINITE);
 
-            if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+            if (st != null)
+            {
+                st.previous = null;
+                StateInfoBroker.Free();
+            }
             CheckInfoBroker.Free();
             MovePickerBroker.Free(mp);
             MovesSearchedBroker.Free();
@@ -1309,203 +1584,273 @@ namespace Portfish
         // qsearch() is the quiescence search function, which is called by the main
         // search function when the remaining depth is zero (or, to be more precise,
         // less than ONE_PLY).
-        static Value qsearch(NodeType NT, Position pos, Stack[] ss, int ssPos, Value alpha, Value beta, Depth depth)
+        private static int qsearch(int NT, bool InCheck, Position pos, Stack[] ss, int ssPos, int alpha, int beta, int depth)
         {
-            bool PvNode = (NT == NodeTypeC.PV);
+            var PvNode = (NT == NodeTypeC.PV);
 
             Debug.Assert(NT == NodeTypeC.PV || NT == NodeTypeC.NonPV);
+            Debug.Assert(InCheck == pos.in_check());
             Debug.Assert(alpha >= -ValueC.VALUE_INFINITE && alpha < beta && beta <= ValueC.VALUE_INFINITE);
-            Debug.Assert((alpha == beta - 1) || PvNode);
+            Debug.Assert(PvNode || (alpha == beta - 1));
             Debug.Assert(depth <= DepthC.DEPTH_ZERO);
 
             StateInfo st = null;
-            Move ttMove, move, bestMove;
-            Value ttValue, bestValue, value, evalMargin = 0, futilityValue, futilityBase;
+            int ttMove, move, bestMove;
+            int ttValue, bestValue, value, futilityValue, futilityBase, oldAlpha = 0;
 
-            bool inCheck, enoughMaterial, givesCheck, evasionPrunable;
-            bool tteHasValue = false;
+            bool givesCheck, enoughMaterial, evasionPrunable, fromNull;
+            var tteHasValue = false;
             TTEntry tte;
-            UInt32 ttePos = 0;
-            Depth ttDepth;
-            Bound bt;
-            Value oldAlpha = alpha;
+            uint ttePos = 0;
+            int ttDepth;
+            Key posKey;
+
+            // To flag BOUND_EXACT a node with eval above alpha and no available moves
+            if (PvNode)
+            {
+                oldAlpha = alpha;
+            }
 
             ss[ssPos].currentMove = bestMove = MoveC.MOVE_NONE;
             ss[ssPos].ply = ss[ssPos - 1].ply + 1;
+            fromNull = ss[ssPos - 1].currentMove == MoveC.MOVE_NULL;
 
             // Check for an instant draw or maximum ply reached
             if (pos.is_draw(true) || ss[ssPos].ply > Constants.MAX_PLY)
-                return ValueC.VALUE_DRAW;
+            {
+                return DrawValue[pos.sideToMove];
+            }
+
+            // Transposition table lookup. At PV nodes, we don't use the TT for
+            // pruning, but only for move ordering.
+            posKey = pos.key();
+            tteHasValue = TT.probe(posKey, ref ttePos, out tte);
+            ttMove = (tteHasValue ? tte.move() : MoveC.MOVE_NONE);
+            ttValue = tteHasValue ? value_from_tt(tte.value(), ss[ssPos].ply) : ValueC.VALUE_NONE;
 
             // Decide whether or not to include checks, this fixes also the type of
             // TT entry depth that we are going to use. Note that in qsearch we use
             // only two types of depth in TT: DEPTH_QS_CHECKS or DEPTH_QS_NO_CHECKS.
-            inCheck = pos.st.checkersBB != 0;
-            ttDepth = (inCheck || depth >= DepthC.DEPTH_QS_CHECKS ? DepthC.DEPTH_QS_CHECKS : DepthC.DEPTH_QS_NO_CHECKS);
-
-            // Transposition table lookup. At PV nodes, we don't use the TT for
-            // pruning, but only for move ordering.
-            tteHasValue = TT.probe(pos.key(), ref ttePos, out tte);
-            ttMove = (tteHasValue ? tte.move() : MoveC.MOVE_NONE);
-            ttValue = tteHasValue ? value_from_tt(tte.value(), ss[ssPos].ply) : ValueC.VALUE_ZERO;
-
-            if (!PvNode && tteHasValue && can_return_tt(tte, ttDepth, ttValue, beta))
+            ttDepth = (InCheck || depth >= DepthC.DEPTH_QS_CHECKS ? DepthC.DEPTH_QS_CHECKS : DepthC.DEPTH_QS_NO_CHECKS);
+            
+            if (tteHasValue 
+                && tte.depth() >= depth
+                && ttValue != ValueC.VALUE_NONE // Only in case of TT access race
+                && (PvNode ? tte.type() == Bound.BOUND_EXACT
+                            : ttValue >= beta ? ((tte.type() & Bound.BOUND_LOWER) != 0)
+                                              : ((tte.type() & Bound.BOUND_UPPER) != 0)))
             {
                 ss[ssPos].currentMove = ttMove; // Can be MOVE_NONE
                 return ttValue;
             }
 
             // Evaluate the position statically
-            if (inCheck)
+            if (InCheck)
             {
+                ss[ssPos].staticEval = ss[ssPos].evalMargin = ValueC.VALUE_NONE;
                 bestValue = futilityBase = -ValueC.VALUE_INFINITE;
-                ss[ssPos].eval = evalMargin = ValueC.VALUE_NONE;
                 enoughMaterial = false;
             }
             else
             {
-                if (tteHasValue)
+                if (fromNull)
                 {
-                    Debug.Assert(tte.static_value() != ValueC.VALUE_NONE);
-                    evalMargin = tte.static_value_margin();
-                    ss[ssPos].eval = bestValue = tte.static_value();
+                    // Approximated score. Real one is slightly higher due to tempo
+                    ss[ssPos].staticEval = bestValue = -ss[ssPos - 1].staticEval;
+                    ss[ssPos].evalMargin = ValueC.VALUE_ZERO;
+                }
+                else if (tteHasValue)
+                {
+                    // Never assume anything on values stored in TT
+                    if ((ss[ssPos].staticEval = bestValue = tte.eval_value()) == ValueC.VALUE_NONE
+                        || (ss[ssPos].evalMargin = tte.eval_margin()) == ValueC.VALUE_NONE)
+                    {
+                        ss[ssPos].staticEval = bestValue = Evaluate.do_evaluate(false, pos, ref ss[ssPos].evalMargin);
+                    }
                 }
                 else
-                    ss[ssPos].eval = bestValue = Evaluate.do_evaluate(false, pos, ref evalMargin);
+                {
+                    ss[ssPos].staticEval = bestValue = Evaluate.do_evaluate(false, pos, ref ss[ssPos].evalMargin);
+                }
 
                 // Stand pat. Return immediately if static value is at least beta
                 if (bestValue >= beta)
                 {
                     if (!tteHasValue)
-                        TT.store(pos.key(), value_to_tt(bestValue, ss[ssPos].ply), Bound.BOUND_LOWER, DepthC.DEPTH_NONE, MoveC.MOVE_NONE, ss[ssPos].eval, evalMargin);
+                    {
+                        TT.store(
+                            pos.key(),
+                            value_to_tt(bestValue, ss[ssPos].ply),
+                            Bound.BOUND_LOWER,
+                            DepthC.DEPTH_NONE,
+                            MoveC.MOVE_NONE,
+                            ss[ssPos].staticEval,
+                            ss[ssPos].evalMargin);
+                    }
 
                     return bestValue;
                 }
 
                 if (PvNode && bestValue > alpha)
+                {
                     alpha = bestValue;
+                }
 
-                futilityBase = ss[ssPos].eval + evalMargin + FutilityMarginQS;
-                enoughMaterial = (pos.sideToMove == 0 ? pos.st.npMaterialWHITE : pos.st.npMaterialBLACK) > Constants.RookValueMidgame;
+                futilityBase = ss[ssPos].staticEval + ss[ssPos].evalMargin + 128;
+                enoughMaterial = (pos.sideToMove == 0 ? pos.st.npMaterialWHITE : pos.st.npMaterialBLACK)
+                                 > Constants.RookValueMidgame;
             }
 
             // Initialize a MovePicker object for the current position, and prepare
             // to search the moves. Because the depth is <= 0 here, only captures,
             // queen promotions and checks (only if depth >= DEPTH_QS_CHECKS) will
             // be generated.
-            MovePicker mp = MovePickerBroker.GetObject();
+            var mp = MovePickerBroker.GetObject();
             mp.MovePickerC(pos, ttMove, depth, H, (ss[ssPos - 1].currentMove) & 0x3F);
-            CheckInfo ci = CheckInfoBroker.GetObject();
+            var ci = CheckInfoBroker.GetObject();
             ci.CreateCheckInfo(pos);
 
             // Loop through the moves until no moves remain or a beta cutoff occurs
-            while (bestValue < beta
-                   && (move = mp.next_move()) != MoveC.MOVE_NONE)
+            while ((move = mp.next_move()) != MoveC.MOVE_NONE)
             {
                 Debug.Assert(Utils.is_ok_M(move));
 
                 givesCheck = pos.move_gives_check(move, ci);
 
                 // Futility pruning
-                if (!PvNode
-                    && !inCheck
+                if (!PvNode 
+                    && !InCheck 
                     && !givesCheck
-                    && move != ttMove
+                    && !fromNull
+                    && move != ttMove 
                     && enoughMaterial
-                    && ((move & (3 << 14)) != (1 << 14))
-                    && !pos.is_passed_pawn_push(move))
+                    && Utils.type_of_move(move) != MoveTypeC.PROMOTION && !pos.is_passed_pawn_push(move))
                 {
-                    futilityValue = futilityBase
-                                   + Position.PieceValueEndgame[pos.board[move & 0x3F]]
-                                   + (((move & (3 << 14)) == (2 << 14)) ? Constants.PawnValueEndgame : ValueC.VALUE_ZERO);
+                    futilityValue = futilityBase + Position.PieceValue[PhaseC.EG][pos.board[move & 0x3F]]
+                                    + (Utils.type_of_move(move) == MoveTypeC.ENPASSANT
+                                           ? Constants.PawnValueEndgame
+                                           : ValueC.VALUE_ZERO);
 
                     if (futilityValue < beta)
                     {
-                        if (futilityValue > bestValue)
-                            bestValue = futilityValue;
-
+                        bestValue = Math.Max(bestValue, futilityValue);
                         continue;
                     }
 
                     // Prune moves with negative or equal SEE
-                    if (futilityBase < beta
-                        && depth < DepthC.DEPTH_ZERO
+                    if (futilityBase < beta 
+                        && depth < DepthC.DEPTH_ZERO 
                         && pos.see(move, false) <= 0)
+                    {
+                        bestValue = Math.Max(bestValue, futilityBase);
                         continue;
+                    }
                 }
 
                 // Detect non-capture evasions that are candidate to be pruned
-                evasionPrunable = !PvNode
-                                 && inCheck
-                                 && bestValue > ValueC.VALUE_MATED_IN_MAX_PLY
-                                 && !(((pos.board[move & 0x3F] != PieceC.NO_PIECE) && !((move & (3 << 14)) == (3 << 14))) || ((move & (3 << 14)) == (2 << 14)))
-                                 && ((pos.st.castleRights & (CastleRightC.WHITE_ANY << (pos.sideToMove << 1))) == 0);
-
+                evasionPrunable = !PvNode 
+                                    && InCheck 
+                                    && bestValue > ValueC.VALUE_MATED_IN_MAX_PLY
+                                    && !pos.is_capture(move)
+                                    && (pos.can_castle_C(pos.sideToMove) == 0);
+                
                 // Don't search moves with negative SEE values
-                if (!PvNode
-                    && move != ttMove
-                    && (!inCheck || evasionPrunable)
-                    && (move & (3 << 14)) != (1 << 14)
+                if (!PvNode 
+                    && move != ttMove 
+                    && (!InCheck || evasionPrunable) 
+                    && Utils.type_of_move(move) != MoveTypeC.PROMOTION
                     && pos.see(move, true) < 0)
+                {
                     continue;
+                }
 
                 // Don't search useless checks
-                if (!PvNode
-                    && !inCheck
-                    && givesCheck
+                if (!PvNode 
+                    && !InCheck 
+                    && givesCheck 
                     && move != ttMove
-                    && !(((move & (3 << 14)) != 0) ? ((move & (3 << 14)) != (3 << 14)) : (pos.board[move & 0x3F] != PieceC.NO_PIECE))
-                    && ss[ssPos].eval + Constants.PawnValueMidgame / 4 < beta
+                    && !pos.is_capture_or_promotion(move)
+                    && ss[ssPos].staticEval + Constants.PawnValueMidgame / 4 < beta
                     && !check_is_dangerous(pos, move, futilityBase, beta))
+                {
                     continue;
+                }
 
                 // Check for legality only before to do the move
                 if (!pos.pl_move_is_legal(move, ci.pinned))
+                {
                     continue;
+                }
 
                 ss[ssPos].currentMove = move;
 
                 // Make and search the move
-                if (st == null) { st = StateInfoBroker.GetObject(); }
+                if (st == null)
+                {
+                    st = StateInfoBroker.GetObject();
+                }
                 pos.do_move(move, st, ci, givesCheck);
-                value = -qsearch(NT, pos, ss, ssPos + 1, -beta, -alpha, depth - DepthC.ONE_PLY);
+                value = -qsearch(NT, givesCheck, pos, ss, ssPos + 1, -beta, -alpha, depth - DepthC.ONE_PLY);
                 pos.undo_move(move);
 
                 Debug.Assert(value > -ValueC.VALUE_INFINITE && value < ValueC.VALUE_INFINITE);
 
-                // New best move?
+                // Check for new best move
                 if (value > bestValue)
                 {
                     bestValue = value;
-                    bestMove = move;
+                    
+                    if (value > alpha)
+                    {
+                        if (PvNode && value < beta) // Update alpha here! Always alpha < beta
+                        {
+                            alpha = value;
+                            bestMove = move;
+                        }
+                        else // Fail high
+                        {
+                            TT.store(posKey, value_to_tt(value, ss[ssPos].ply), Bound.BOUND_LOWER, 
+                                ttDepth, move, ss[ssPos].staticEval, ss[ssPos].evalMargin);
 
-                    if (PvNode
-                        && value > alpha
-                        && value < beta) // We want always alpha < beta
-                        alpha = value;
+                            if (st != null)
+                            {
+                                st.previous = null;
+                                StateInfoBroker.Free();
+                            }
+                            CheckInfoBroker.Free();
+                            MovePickerBroker.Free(mp);
+                            return value;
+                        }
+                    }
                 }
             }
 
             // All legal moves have been searched. A special case: If we're in check
             // and no legal moves were found, it is checkmate.
-            if (inCheck && bestValue == -ValueC.VALUE_INFINITE)
+            if (InCheck && bestValue == -ValueC.VALUE_INFINITE)
             {
-                if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+                if (st != null)
+                {
+                    st.previous = null;
+                    StateInfoBroker.Free();
+                }
                 CheckInfoBroker.Free();
                 MovePickerBroker.Free(mp);
                 return Utils.mated_in(ss[ssPos].ply); // Plies to mate from the root
             }
 
-            // Update transposition table
-            move = bestValue <= oldAlpha ? MoveC.MOVE_NONE : bestMove;
-            bt = bestValue <= oldAlpha ? Bound.BOUND_UPPER
-                 : bestValue >= beta ? Bound.BOUND_LOWER : Bound.BOUND_EXACT;
-
-            TT.store(pos.key(), value_to_tt(bestValue, ss[ssPos].ply), bt, ttDepth, move, ss[ssPos].eval, evalMargin);
+            TT.store(posKey, value_to_tt(bestValue, ss[ssPos].ply),
+                    //PvNode && bestMove != MoveC.MOVE_NONE ? Bound.BOUND_EXACT : Bound.BOUND_UPPER,
+                    PvNode && bestMove > oldAlpha ? Bound.BOUND_EXACT : Bound.BOUND_UPPER, // TODO: this line asserts in bench
+                    ttDepth, bestMove, ss[ssPos].staticEval, ss[ssPos].evalMargin);
 
             Debug.Assert(bestValue > -ValueC.VALUE_INFINITE && bestValue < ValueC.VALUE_INFINITE);
 
-            if (st != null) { st.previous = null; StateInfoBroker.Free(); }
+            if (st != null)
+            {
+                st.previous = null;
+                StateInfoBroker.Free();
+            }
             CheckInfoBroker.Free();
             MovePickerBroker.Free(mp);
 
@@ -1515,94 +1860,106 @@ namespace Portfish
         // check_is_dangerous() tests if a checking move can be pruned in qsearch().
         // bestValue is updated only when returning false because in that case move
         // will be pruned.
-        static bool check_is_dangerous(Position pos, Move move, Value futilityBase, Value beta)
+        private static bool check_is_dangerous(Position pos, int move, int futilityBase, int beta)
         {
-            Bitboard b, occ, oldAtt, newAtt, kingAtt;
-            Square from, to, ksq;
-            Piece pc;
-            Color them;
+            //ulong b, occ, oldAtt, newAtt, kingAtt;
+            //int from, to, ksq;
+            //int pc;
+            //int them;
 
-            from = Utils.from_sq(move);
-            to = Utils.to_sq(move);
-            them = Utils.flip_C(pos.sideToMove);
-            ksq = pos.king_square(them);
-            kingAtt = Position.attacks_from_KING(ksq);
-            pc = pos.piece_moved(move);
+            //from = Utils.from_sq(move);
+            //to = Utils.to_sq(move);
+            //them = Utils.flip_C(pos.sideToMove);
+            //ksq = pos.king_square(them);
+            //kingAtt = Position.attacks_from_KING(ksq);
+            //pc = pos.piece_moved(move);
 
-            occ = pos.occupied_squares ^ Utils.SquareBB[from] ^ Utils.SquareBB[ksq];
-            oldAtt = Position.attacks_from(pc, from, occ);
-            newAtt = Position.attacks_from(pc, to, occ);
+            //occ = pos.occupied_squares ^ Utils.SquareBB[from] ^ Utils.SquareBB[ksq];
+            //oldAtt = Position.attacks_from(pc, from, occ);
+            //newAtt = Position.attacks_from(pc, to, occ);
 
-            // Rule 1. Checks which give opponent's king at most one escape square are dangerous
-            b = kingAtt & ~pos.pieces_C(them) & ~newAtt & ~(1UL << to);
+            //// Rule 1. Checks which give opponent's king at most one escape square are dangerous
+            //b = kingAtt & ~pos.pieces_C(them) & ~newAtt & ~(1UL << to);
 
-            if ((b & (b - 1)) == 0) // Catches also !b
+            //if ((b & (b - 1)) == 0) // Catches also !b
+            Piece pc = pos.piece_moved(move);
+            Square from = Utils.from_sq(move);
+            Square to = Utils.to_sq(move);
+            Color them = pos.sideToMove ^ 1;
+            Square ksq = pos.king_square(them);
+            Bitboard enemies = pos.pieces_C(them);
+            Bitboard kingAtt = Position.attacks_from_KING(ksq);
+            Bitboard occ = pos.occupied_squares ^ Utils.SquareBB[from] ^ Utils.SquareBB[ksq];
+            Bitboard oldAtt = Position.attacks_from(pc, from, occ);
+            Bitboard newAtt = Position.attacks_from(pc, to, occ);
+
+            // Checks which give opponent's king at most one escape square are dangerous
+            if (!Utils.more_than_one(kingAtt & ~(enemies | newAtt | (ulong)to)))
+            {
                 return true;
+            }
 
-            // Rule 2. Queen contact check is very dangerous
-            if (Utils.type_of(pc) == PieceTypeC.QUEEN
-                && (Utils.bit_is_set(kingAtt, to) != 0))
+            // Queen contact check is very dangerous
+            if (Utils.type_of(pc) == PieceTypeC.QUEEN && (Utils.bit_is_set(kingAtt, to) != 0))
+            {
                 return true;
+            }
 
-            // Rule 3. Creating new double threats with checks
-            b = pos.pieces_C(them) & newAtt & ~oldAtt & ~(1UL << ksq);
-
+            // Creating new double threats with checks is dangerous
+            Bitboard b = (enemies ^ (ulong)ksq) & newAtt & ~oldAtt;
             while (b != 0)
             {
                 // Note that here we generate illegal "double move"!
-                if (futilityBase + Position.PieceValueEndgame[pos.piece_on(Utils.pop_1st_bit(ref b))] >= beta)
+                if (futilityBase + Position.PieceValue[PhaseC.EG][pos.piece_on(Utils.pop_lsb(ref b))] >= beta)
+                {
                     return true;
+                }
             }
             return false;
         }
 
-        // connected_moves() tests whether two moves are 'connected' in the sense
-        // that the first move somehow made the second move possible (for instance
-        // if the moving piece is the same in both moves). The first move is assumed
-        // to be the move that was made to reach the current position, while the
-        // second move is assumed to be a move from the current position.
-        internal static bool connected_moves(Position pos, Move m1, Move m2)
+        // allows() tests whether the 'first' move at previous ply somehow makes the
+        // 'second' move possible, for instance if the moving piece is the same in
+        // both moves. Normally the second move is the threat (the best move returned
+        // from a null search that fails low).
+        internal static bool allows(Position pos, int first, int second)
         {
-            Square f1, t1, f2, t2;
-            Piece p1, p2;
-            Square ksq;
+            Debug.Assert(Utils.is_ok_M(first));
+            Debug.Assert(Utils.is_ok_M(second));
+            Debug.Assert(Utils.color_of(pos.piece_on(Utils.from_sq(second))) == 1 - pos.sideToMove);
 
-            Debug.Assert(Utils.is_ok_M(m1));
-            Debug.Assert(Utils.is_ok_M(m2));
+            Square m1to = Utils.to_sq(first);
+            Square m1from = Utils.from_sq(first);
+            Square m2to = Utils.to_sq(second);
+            Square m2from = Utils.from_sq(second);
 
-            // Case 1: The moving piece is the same in both moves
-            f2 = Utils.from_sq(m2);
-            t1 = Utils.to_sq(m1);
-            if (f2 == t1)
+
+            // The piece is the same or second's destination was vacated by the first move
+            if (m1to == m2from || m2to == m1from)
+            {
                 return true;
+            }
 
-            // Case 2: The destination square for m2 was vacated by m1
-            t2 = Utils.to_sq(m2);
-            f1 = Utils.from_sq(m1);
-            if (t2 == f1)
+            // Second one moves through the square vacated by first one
+            if (Utils.bit_is_set(Utils.between_bb(m2from, m2to), m1from) != 0)
+            {
                 return true;
+            }
 
-            // Case 3: Moving through the vacated square
-            p2 = pos.piece_on(f2);
-            if (piece_is_slider(p2)
-                && (Utils.bit_is_set(Utils.between_bb(f2, t2), f1) != 0))
+            // Second's destination is defended by the first move's piece
+            Bitboard m1att = Position.attacks_from(pos.piece_on(m1to), m1to, pos.occupied_squares ^ (ulong)m2from);
+            if (Utils.bit_is_set(m1att, m2to) != 0)
+            {
                 return true;
+            }
 
-            // Case 4: The destination square for m2 is defended by the moving piece in m1
-            p1 = pos.piece_on(t1);
-            if ((Utils.bit_is_set(pos.attacks_from_PS(p1, t1), t2)) != 0)
+            // Second move gives a discovered check through the first's checking piece
+            if (Utils.bit_is_set(m1att, pos.king_square(pos.sideToMove)) != 0 &&
+                Utils.bit_is_set(Utils.between_bb(m1to, pos.king_square(pos.sideToMove)), m2from) != 0) // TODO: removing condition asserts below
+            {
+                Debug.Assert(Utils.bit_is_set(Utils.between_bb(m1to, pos.king_square(pos.sideToMove)), m2from) != 0);
                 return true;
-
-            // Case 5: Discovered check, checking piece is the piece moved in m1
-            ksq = pos.king_square(pos.sideToMove);
-            if (
-                piece_is_slider(p1)
-                &&
-                (Utils.bit_is_set(Utils.between_bb(t1, ksq), f2) != 0)
-                &&
-                (Utils.bit_is_set(Position.attacks_from(p1, t1, Utils.xor_bit(pos.occupied_squares, f2)), ksq) != 0)
-                )
-                return true;
+            }
 
             return false;
         }
@@ -1613,15 +1970,13 @@ namespace Portfish
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        static Value value_to_tt(Value v, int ply)
+
+        private static int value_to_tt(int v, int ply)
         {
-            if (v >= ValueC.VALUE_MATE_IN_MAX_PLY)
-                return v + ply;
+            Debug.Assert(v != ValueC.VALUE_NONE); 
 
-            if (v <= ValueC.VALUE_MATED_IN_MAX_PLY)
-                return v - ply;
-
-            return v;
+            return v >= ValueC.VALUE_MATE_IN_MAX_PLY ? v + ply
+                 : v <= ValueC.VALUE_MATED_IN_MAX_PLY ? v - ply : v;
         }
 
         // value_from_tt() is the inverse of value_to_tt(): It adjusts a mate score
@@ -1630,107 +1985,104 @@ namespace Portfish
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        static Value value_from_tt(Value v, int ply)
+
+        private static int value_from_tt(int v, int ply)
         {
-            if (v >= ValueC.VALUE_MATE_IN_MAX_PLY)
-                return v - ply;
-
-            if (v <= ValueC.VALUE_MATED_IN_MAX_PLY)
-                return v + ply;
-
-            return v;
+            return v == ValueC.VALUE_NONE ? ValueC.VALUE_NONE
+                 : v >= ValueC.VALUE_MATE_IN_MAX_PLY ? v - ply
+                 : v <= ValueC.VALUE_MATED_IN_MAX_PLY ? v + ply : v;
         }
 
-        // connected_threat() tests whether it is safe to forward prune a move or if
-        // is somehow connected to the threat move returned by null search.
-        static bool connected_threat(Position pos, Move m, Move threat)
+        // refutes() tests whether a 'first' move is able to defend against a 'second'
+        // opponent's move. In this case will not be pruned. Normally the second move
+        // is the threat (the best move returned from a null search that fails low).
+        private static bool refutes(Position pos, int move, int threat)
         {
-            Debug.Assert(Utils.is_ok_M(m));
+            Debug.Assert(Utils.is_ok_M(move));
             Debug.Assert(Utils.is_ok_M(threat));
-            Debug.Assert(!pos.is_capture_or_promotion(m));
-            Debug.Assert(!pos.is_passed_pawn_push(m));
+            
+            Square mfrom = Utils.from_sq(move);
+            Square mto = Utils.to_sq(move);
+            Square tfrom = Utils.from_sq(threat);
+            Square tto = Utils.to_sq(threat);
 
-            Square mfrom, mto, tfrom, tto;
-
-            mfrom = Utils.from_sq(m);
-            mto = Utils.to_sq(m);
-            tfrom = Utils.from_sq(threat);
-            tto = Utils.to_sq(threat);
-
-            // Case 1: Don't prune moves which move the threatened piece
+            // Don't prune moves of the threatened piece
             if (mfrom == tto)
+            {
                 return true;
+            }
 
-            // Case 2: If the threatened piece has value less than or equal to the
-            // value of the threatening piece, don't prune moves which defend it.
+            // If the threatened piece has value less than or equal to the value of the
+            // threat piece, don't prune moves which defend it.
             if (pos.is_capture(threat)
-                && (Position.PieceValueMidgame[pos.piece_on(tfrom)] >= Position.PieceValueMidgame[pos.piece_on(tto)]
-                    || Utils.type_of(pos.piece_on(tfrom)) == PieceTypeC.KING)
-                && pos.move_attacks_square(m, tto))
-                return true;
+                && (Position.PieceValue[PhaseC.MG][pos.piece_on(tfrom)] >= Position.PieceValue[PhaseC.MG][pos.piece_on(tto)]
+                    || Utils.type_of(pos.piece_on(tfrom)) == PieceTypeC.KING))
+            {
+                // Update occupancy as if the piece and the threat are moving
+                var occ = Utils.xor_bit(Utils.xor_bit(Utils.xor_bit(pos.occupied_squares, mfrom), mto), tfrom);
+                Piece piece = pos.piece_on(mfrom);
 
-            // Case 3: If the moving piece in the threatened move is a slider, don't
-            // prune safe moves which block its ray.
-            if (piece_is_slider(pos.piece_on(tfrom))
-                && (Utils.bit_is_set(Utils.between_bb(tfrom, tto), mto) != 0)
-                && pos.see(m, true) >= 0)
+                // The piece moved in 'to' attacks the square 's' ?
+                if (Utils.bit_is_set(Position.attacks_from(piece, mto, occ), tto) != 0)
+                {
+                    return true;
+                }
+
+                // Scan for possible X-ray attackers behind the moved piece
+                var xray = (Utils.rook_attacks_bb(tto, occ)
+                        & pos.pieces(PieceTypeC.ROOK, PieceTypeC.QUEEN, Utils.color_of(piece)))
+                        | (Utils.bishop_attacks_bb(tto, occ)
+                            & pos.pieces(PieceTypeC.BISHOP, PieceTypeC.QUEEN, Utils.color_of(piece)));
+
+                // Verify attackers are triggered by our move and not already existing
+                if ((xray != 0) && ((xray ^ (xray & pos.attacks_from_QUEEN(tto))) != 0))
+                {
+                    return true;
+                }
+            }
+
+            // Don't prune safe moves which block the threat path
+            if ((Utils.bit_is_set(Utils.between_bb(tfrom, tto), mto) != 0) && pos.see(move, true) >= 0)
+            {
                 return true;
+            }
 
             return false;
-        }
-
-        // can_return_tt() returns true if a transposition table score can be used to
-        // cut-off at a given point in search.
-#if AGGR_INLINE
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-#endif
-        static bool can_return_tt(TTEntry tte, Depth depth, Value v, Value beta)
-        {
-            return (tte.depth() >= depth
-                      || v >= Math.Max(ValueC.VALUE_MATE_IN_MAX_PLY, beta)
-                      || v < Math.Min(ValueC.VALUE_MATED_IN_MAX_PLY, beta))
-
-                  && ((((tte.type() & Bound.BOUND_LOWER) != 0) && v >= beta)
-                      || (((tte.type() & Bound.BOUND_UPPER) != 0) && v < beta));
-        }
-
-        // refine_eval() returns the transposition table score if possible, otherwise
-        // falls back on static position evaluation.
-        static Value refine_eval(TTEntry tte, Value v, Value defaultEval)
-        {
-            if ((((tte.type() & Bound.BOUND_LOWER) != 0) && v >= defaultEval)
-                || (((tte.type() & Bound.BOUND_UPPER) != 0) && v < defaultEval))
-                return v;
-
-            return defaultEval;
         }
 
         // pv_info_to_uci() sends search info to GUI. UCI protocol requires to send all
         // the PV lines also if are still to be searched and so refer to the previous
         // search score.
-        static void pv_info_to_uci(Position pos, int depth, Value alpha, Value beta)
+        private static void pv_info_to_uci(Position pos, int depth, int alpha, int beta)
         {
-            long t = SearchTime.ElapsedMilliseconds;
-            int selDepth = 0;
+            var t = SearchTime.ElapsedMilliseconds;
+            var uciPVSize = Math.Min(int.Parse(OptionMap.Instance["MultiPV"].v), RootMoves.Count);
+             var selDepth = 0;
 
-            for (int i = 0; i < Threads.size(); i++)
-                if (Threads.threads[i].maxPly > selDepth)
-                    selDepth = Threads.threads[i].maxPly;
-
-            for (int i = 0; i < Math.Min(UCIMultiPV, RootMoves.Count); i++)
+            for (var i = 0; i < Threads.size(); i++)
             {
-                bool updated = (i <= PVIdx);
+                if (Threads.threads[i].maxPly > selDepth)
+                {
+                    selDepth = Threads.threads[i].maxPly;
+                }
+            }
+
+            for (var i = 0; i < uciPVSize; i++)
+            {
+                var updated = (i <= PVIdx);
 
                 if (depth == 1 && !updated)
-                    continue;
-
-                int d = (updated ? depth : depth - 1);
-                Value v = (updated ? RootMoves[i].score : RootMoves[i].prevScore);
-                StringBuilder s = new StringBuilder();
-
-                for (int j = 0; RootMoves[i].pv[j] != MoveC.MOVE_NONE; j++)
                 {
-                    s.Append(" ").Append(Utils.move_to_uci(RootMoves[i].pv[j], Chess960));
+                    continue;
+                }
+
+                var d = (updated ? depth : depth - 1);
+                var v = (updated ? RootMoves[i].score : RootMoves[i].prevScore);
+                var s = new StringBuilder();
+
+                for (var j = 0; RootMoves[i].pv[j] != MoveC.MOVE_NONE; j++)
+                {
+                    s.Append(" ").Append(Utils.move_to_uci(RootMoves[i].pv[j], pos.chess960));
                 }
 
                 Plug.Write("info depth ");
@@ -1753,49 +2105,6 @@ namespace Portfish
             }
         }
 
-        // When playing with strength handicap choose best move among the MultiPV set
-        // using a statistical rule dependent on SkillLevel. Idea by Heinz van Saanen.
-        internal static Move do_skill_level()
-        {
-            Debug.Assert(MultiPV > 1);
-
-            // PRNG sequence should be not deterministic
-            for (int i = Math.Abs(DateTime.Now.Millisecond % 50); i > 0; i--)
-            {
-                rk.rand();
-            }
-
-            // RootMoves are already sorted by score in descending order
-            int size = Math.Min(MultiPV, RootMoves.Count);
-            int variance = Math.Min(RootMoves[0].score - RootMoves[size - 1].score, Constants.PawnValueMidgame);
-            int weakness = 120 - 2 * SkillLevel;
-            int max_s = -ValueC.VALUE_INFINITE;
-            Move best = MoveC.MOVE_NONE;
-
-            // Choose best move. For each move score we add two terms both dependent on
-            // weakness, one deterministic and bigger for weaker moves, and one random,
-            // then we choose the move with the resulting highest score.
-            for (int i = 0; i < size; i++)
-            {
-                int s = RootMoves[i].score;
-
-                // Don't allow crazy blunders even at very low skills
-                if (i > 0 && RootMoves[i - 1].score > s + EasyMoveMargin)
-                    break;
-
-                // This is our magic formula
-                s += (weakness * (int)(RootMoves[0].score - s)
-                      + variance * (int)(rk.rand() % (ulong)weakness)) / 128;
-
-                if (s > max_s)
-                {
-                    max_s = s;
-                    best = RootMoves[i].pv[0];
-                }
-            }
-            return best;
-        }
-
         // score_to_uci() converts a value to a string suitable for use with the UCI
         // protocol specifications:
         //
@@ -1805,19 +2114,24 @@ namespace Portfish
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        internal static string score_to_uci(Value v)
+
+        internal static string score_to_uci(int v)
         {
             return score_to_uci(v, -ValueC.VALUE_INFINITE, ValueC.VALUE_INFINITE);
         }
 
-        internal static string score_to_uci(Value v, Value alpha, Value beta)
+        internal static string score_to_uci(int v, int alpha, int beta)
         {
-            StringBuilder s = new StringBuilder();
+            var s = new StringBuilder();
 
             if (Math.Abs(v) < ValueC.VALUE_MATE_IN_MAX_PLY)
-                s.Append("cp ").Append(v * 100 / (int)(Constants.PawnValueMidgame));
+            {
+                s.Append("cp ").Append(v * 100 / Constants.PawnValueMidgame);
+            }
             else
+            {
                 s.Append("mate ").Append((v > 0 ? ValueC.VALUE_MATE - v + 1 : -ValueC.VALUE_MATE - v) / 2);
+            }
 
             s.Append((v >= beta ? " lowerbound" : v <= alpha ? " upperbound" : ""));
 
@@ -1832,33 +2146,71 @@ namespace Portfish
         {
             if (lastInfoTime.ElapsedMilliseconds >= 1000)
             {
-                lastInfoTime.Reset(); lastInfoTime.Start();
+                lastInfoTime.Reset();
+                lastInfoTime.Start();
                 Utils.dbg_print();
             }
 
             if (Limits.ponder)
+            {
                 return;
+            }
 
-            long e = SearchTime.ElapsedMilliseconds;
+            long nodes = 0;
+            if (Limits.nodes != 0)
+            {
+                ThreadHelper.lock_grab(Threads.splitLock);
 
-            bool stillAtFirstMove = SignalsFirstRootMove
-                                   && !SignalsFailedLowAtRoot
-                                   && e > TimeMgr.available_time();
+                nodes = RootPos.nodes;
 
-            bool noMoreTime = e > TimeMgr.maximum_time() - 2 * TimerResolution
-                           || stillAtFirstMove;
+                // Loop across all split points and sum accumulated SplitPoint nodes plus
+                // all the currently active positions nodes.
+                for (var i = 0; i < Threads.size(); i++)
+                {
+                    for (int j = 0; j < Threads.thread(i).splitPointsSize; j++)
+                    {
+                        SplitPoint sp = Threads.thread(i).splitPoints[j];
+
+                        ThreadHelper.lock_grab(sp.Lock);
+
+                        nodes += sp.nodes;
+                        Bitboard sm = sp.slavesMask;
+                        while (sm != 0)
+                        {
+                            Position pos = Threads.threads[Utils.pop_lsb(ref sm)].activePosition;
+                            nodes += pos?.nodes ?? 0;
+                        }
+
+                        ThreadHelper.lock_release(sp.Lock);
+                    }
+                }
+
+                ThreadHelper.lock_release(Threads.splitLock);
+            }
+
+            var elapsed = SearchTime.ElapsedMilliseconds;
+
+            var stillAtFirstMove = SignalsFirstRootMove && !SignalsFailedLowAtRoot && elapsed > TimeMgr.available_time();
+
+            var noMoreTime = elapsed > TimeMgr.maximum_time() - 2 * TimerResolution || stillAtFirstMove;
 
             if ((Limits.use_time_management() && noMoreTime)
-                || ((Limits.movetime != 0) && e >= Limits.movetime))
+                || (Limits.movetime != 0 && elapsed >= Limits.movetime)
+                || (Limits.nodes != 0 && nodes >= Limits.nodes))
+            {
                 SignalsStop = true;
+            }
         }
 
         // Returns the position of the first found item
-        static int find(List<RootMove> RootMoves, int firstPos, int lastPos, Move moveToFind)
+        internal static int find(List<RootMove> RootMoves, int firstPos, int lastPos, int moveToFind)
         {
-            for (int i = firstPos; i < lastPos; i++)
+            for (var i = firstPos; i < lastPos; i++)
             {
-                if (RootMoves[i].pv[0] == moveToFind) return i;
+                if (RootMoves[i].pv[0] == moveToFind)
+                {
+                    return i;
+                }
             }
             return -1;
         }

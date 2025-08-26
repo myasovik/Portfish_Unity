@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-
-using Key = System.UInt64;
+﻿using Key = System.UInt64;
 using Bitboard = System.UInt64;
 using Move = System.Int32;
 using File = System.Int32;
@@ -19,56 +15,99 @@ using Result = System.Int32;
 using ScaleFactor = System.Int32;
 using Phase = System.Int32;
 using TracedType = System.Int32;
-using System.Runtime.CompilerServices;
 
 namespace Portfish
 {
+    using System;
+    using System.Runtime.CompilerServices;
+
     /// The TTEntry is the class of transposition table entries
-    ///
+    /// 
     /// A TTEntry needs 128 bits to be stored
-    ///
+    /// 
     /// bit  0-31: key
     /// bit 32-63: data
     /// bit 64-79: value
     /// bit 80-95: depth
     /// bit 96-111: static value
     /// bit 112-127: margin of static value
-    ///
+    /// 
     /// the 32 bits of the data field are so defined
-    ///
+    /// 
     /// bit  0-15: move
     /// bit 16-20: not used
     /// bit 21-22: value type
     /// bit 23-31: generation
     internal struct TTEntry
     {
-        internal UInt32 key;
-        internal UInt16 move16;
-        internal byte bound, generation8;
-        internal Int16 value16, depth16, staticValue, staticMargin;
+        internal uint key;
 
-        internal void save(UInt32 k, Value v, Bound t, Depth d, Move m, int g, Value statV, Value statM)
+        internal ushort move16;
+
+        internal byte bound, generation8;
+
+        internal short value16, depth16, evalValue, evalMargin;
+
+        internal void save(uint k, int v, Bound t, int d, int m, int g, Value statV, Value statM)
         {
-            key = k;
-            move16 = (UInt16)m;
-            bound = (byte)t;
-            generation8 = (byte)g;
-            value16 = (Int16)v;
-            depth16 = (Int16)d;
-            staticValue = (Int16)statV;
-            staticMargin = (Int16)statM;
+            this.key = k;
+            this.move16 = (ushort)m;
+            this.bound = (byte)t;
+            this.generation8 = (byte)g;
+            this.value16 = (short)v;
+            this.depth16 = (short)d;
+            this.evalValue = (short)statV;
+            this.evalMargin = (short)statM;
         }
 
-        internal void set_generation(int g) { generation8 = (byte)g; }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void set_generation(int g)
+        {
+            this.generation8 = (byte)g;
+        }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         //internal UInt32 key() { return key32; }
-        internal Depth depth() { return (Depth)depth16; }
-        internal Move move() { return (Move)move16; }
-        internal Value value() { return (Value)value16; }
-        internal Bound type() { return (Bound)bound; }
-        internal int generation() { return (int)generation8; }
-        internal Value static_value() { return (Value)staticValue; }
-        internal Value static_value_margin() { return (Value)staticMargin; }
+        internal int depth()
+        {
+            return this.depth16;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int move()
+        {
+            return this.move16;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int value()
+        {
+            return this.value16;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal Bound type()
+        {
+            return (Bound)this.bound;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int generation()
+        {
+            return this.generation8;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int eval_value()
+        {
+            return this.evalValue;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int eval_margin()
+        {
+            return this.evalMargin;
+        }
     };
 
     /// The transposition table class. This is basically just a huge array containing
@@ -77,34 +116,40 @@ namespace Portfish
     {
         internal static readonly TTEntry StaticEntry = new TTEntry();
 
-        internal static UInt32 size = 0;
-        internal static UInt32 sizeMask = 0;
-        internal static TTEntry[] entries = null;
-        internal static byte generation = 0; // Size must be not bigger then TTEntry::generation8
+        internal static uint hashMask;
+
+        internal static uint sizeMask;
+
+        internal static TTEntry[] table;
+
+        internal static byte generation; // Size must be not bigger then TTEntry::generation8
 
         /// TranspositionTable::refresh() updates the 'generation' value of the TTEntry
         /// to avoid aging. Normally called after a TT hit.
-
         /// TranspositionTable::set_size() sets the size of the transposition table,
         /// measured in megabytes.
-        internal static void set_size(UInt32 mbSize)
+        internal static void set_size(uint mbSize)
         {
-            UInt32 newSize = 1024;
+            uint newSize = 1024;
 
             // Transposition table consists of clusters and each cluster consists
             // of ClusterSize number of TTEntries. Each non-empty entry contains
             // information of exactly one position and newSize is the number of
             // clusters we are going to allocate.
             while (2UL * newSize * 64 <= (mbSize << 20))
+            {
                 newSize *= 2;
+            }
 
-            if (newSize == size)
+            if (newSize == hashMask)
+            {
                 return;
+            }
 
-            size = newSize;
-            sizeMask = size - 1;
+            hashMask = newSize;
+            sizeMask = hashMask - 1;
 
-            entries = new TTEntry[size * 4];
+            table = new TTEntry[hashMask * 4];
         }
 
         /// TranspositionTable::clear() overwrites the entire transposition table
@@ -112,9 +157,9 @@ namespace Portfish
         /// user asks the program to clear the table (from the UCI interface).
         internal static void clear()
         {
-            if (entries != null)
+            if (table != null)
             {
-                Array.Clear(entries, 0, entries.Length);
+                Array.Clear(table, 0, table.Length);
             }
         }
 
@@ -125,26 +170,26 @@ namespace Portfish
         /// it replaces the least valuable of entries. A TTEntry t1 is considered to be
         /// more valuable than a TTEntry t2 if t1 is from the current search and t2 is from
         /// a previous search, or if the depth of t1 is bigger than the depth of t2.
-        internal static void store(Key posKey, Value v, Bound t, Depth d, Move m, Value statV, Value kingD)
+        internal static void store(ulong key, int v, Bound t, int d, int m, Value statV, Value kingD)
         {
-            UInt32 posKey32 = (UInt32)(posKey >> 32); // Use the high 32 bits as key inside the cluster
-            UInt32 ttePos = 0;
-            UInt32 replacePos = 0;
-            ttePos = replacePos = (((UInt32)posKey) & sizeMask) << 2;
+            var key32 = (uint)(key >> 32); // Use the high 32 bits as key inside the cluster
+            uint ttePos = 0;
+            uint replacePos = 0;
+            ttePos = replacePos = (((uint)key) & sizeMask) << 2;
 
-            for (UInt32 i = 0; i < Constants.ClusterSize; i++)
+            for (uint i = 0; i < Constants.ClusterSize; i++)
             {
-                TTEntry tte = entries[ttePos];
+                var tte = table[ttePos];
 
-                if ((tte.key == 0) || tte.key == posKey32) // Empty or overwrite old
+                if ((tte.key == 0) || tte.key == key32 ) // Empty or overwrite old
                 {
                     // Preserve any existing ttMove
                     if (m == MoveC.MOVE_NONE)
                     {
-                        m = (Move)tte.move16;
+                        m = tte.move16;
                     }
 
-                    entries[ttePos].save(posKey32, v, t, d, m, generation, statV, kingD);
+                    table[ttePos].save(key32 , v, t, d, m, generation, statV, kingD);
                     return;
                 }
 
@@ -154,13 +199,13 @@ namespace Portfish
                 //    replacePos = ttePos;
                 //}
 
-                if (entries[replacePos].generation8 == generation)
+                if (table[replacePos].generation8 == generation)
                 {
                     // +2
-                    if (tte.generation8 == generation || tte.bound == 3/*Bound.BOUND_EXACT*/)
+                    if (tte.generation8 == generation || tte.bound == 3 /*Bound.BOUND_EXACT*/)
                     {
                         // 0
-                        if (tte.depth16 < entries[replacePos].depth16)
+                        if (tte.depth16 < table[replacePos].depth16)
                         {
                             // +1
                             replacePos = ttePos;
@@ -175,7 +220,8 @@ namespace Portfish
                 else
                 {
                     // 0
-                    if ((!(tte.generation8 == generation || tte.bound == 3/*Bound.BOUND_EXACT*/)) && (tte.depth16 < entries[replacePos].depth16))
+                    if ((!(tte.generation8 == generation || tte.bound == 3 /*Bound.BOUND_EXACT*/))
+                        && (tte.depth16 < table[replacePos].depth16))
                     {
                         // +1
                         replacePos = ttePos;
@@ -184,7 +230,7 @@ namespace Portfish
 
                 ttePos++;
             }
-            entries[replacePos].save(posKey32, v, t, d, m, generation, statV, kingD);
+            table[replacePos].save(key32 , v, t, d, m, generation, statV, kingD);
         }
 
         /// TranspositionTable::probe() looks up the current position in the
@@ -193,17 +239,17 @@ namespace Portfish
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        internal static bool probe(Key posKey, ref UInt32 ttePos, out TTEntry entry)
+        internal static bool probe(ulong key, ref uint ttePos, out TTEntry entry)
         {
-            UInt32 posKey32 = (UInt32)(posKey >> 32);
-            UInt32 offset = (((UInt32)posKey) & sizeMask) << 2;
+            var key32 = (uint)(key >> 32);
+            var offset = (((uint)key) & sizeMask) << 2;
 
-            for (UInt32 i = offset; i < (Constants.ClusterSize + offset); i++)
+            for (var i = offset; i < (Constants.ClusterSize + offset); i++)
             {
-                if (entries[i].key == posKey32)
+                if (table[i].key == key32)
                 {
                     ttePos = i;
-                    entry = entries[i];
+                    entry = table[i];
                     return true;
                 }
             }

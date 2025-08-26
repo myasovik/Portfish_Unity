@@ -1,14 +1,12 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-
-namespace Portfish
+﻿namespace Portfish
 {
+    using System.Text;
+
     public sealed class Engine
     {
         public void Run(object arguments)
         {
-            string[] args = (string[])arguments;
+            var args = (string[])arguments;
 
             Plug.Write(Utils.engine_info());
             Plug.Write(Constants.endl);
@@ -26,9 +24,9 @@ namespace Portfish
             StateInfoBroker.init();
 
             Utils.init();
-            Book.init();
-            Position.init();
-            KPKPosition.init();
+            PolyglotBook.init();
+            Zobrist.init();
+            KPKPosition.init_kpk();
             Endgame.init();
             Search.init();
             Evaluate.init();
@@ -37,19 +35,19 @@ namespace Portfish
 
             // .Net warmup sequence
             Plug.IsWarmup = true;
-            Position pos = new Position(Uci.StartFEN, false, Threads.main_thread());
-            Stack<string> stack = Utils.CreateStack("go depth 7");
+            var pos = new Position(Uci.StartFEN, false, Threads.main_thread());
+            var stack = Utils.CreateStack("go depth 7");
             Uci.go(pos, stack);
-            Threads.wait_for_search_finished();
+            Threads.wait_for_think_finished();
             Plug.IsWarmup = false;
 
-            StringBuilder sb = new StringBuilder();
-            for (int i = 1; i < args.Length; i++)
+            var sb = new StringBuilder();
+            for (var i = 1; i < args.Length; i++)
             {
                 sb.Append(args[i]).Append(" ");
             }
 
-            Uci.uci_loop(sb.ToString());
+            Uci.loop(sb.ToString());
 
             Threads.exit();
         }

@@ -3,9 +3,7 @@ Portfish
 
 Portfish - .Net port of Stockfish (UCI chess engine)
 
-Now with Windows RT support!
-
-Latest versions could be downloaded from: https://github.com/downloads/bpfliegel/Portfish/PortfishLatestRelease.zip
+In this fork was slightly adjusted to work with Unity.
 
 0. Introduction
 ---------------
@@ -13,6 +11,7 @@ Latest versions could be downloaded from: https://github.com/downloads/bpfliegel
 Portfish is the .Net port of Stockfish, functionally equal to Stockfish 2012 may 27, commit 0412f4a1ee.
 All features of the original version are present, except search and debug logging is stripped.
 The fastest builds are 4.0 x64 and 4.5 x64.
+Also in this fork were removed version comands that were overlap with unity and was updated loop not to exit if no commands were passed.
 
 
 1. Motivation
@@ -41,48 +40,18 @@ This distribution of Portfish consists of the following files:
     read section 4 below.
 
 
-3. Opening books
-----------------
-
-The Stockfish opening book by Salvo Spitaleri is included in order to compile
-Portfish for portable platforms (Silverlight, Windows Phone).
-
-
-4. Compiling it yourself
+3. Compiling it yourself
 ------------------------
 
-Portfish was compiled with Visual Studio version 10 and 11 beta for the following framework versions:
-- .Net FW 2.0 (x86,x64)
-- .Net FW 4.0 (x86,x64)
-- .Net FW 4.5 (x86,x64)
-- Visual Studio 2012 portable project
-
-It was not yet compiled and tested with Mono, would be happy to receive feedback on that.
-
-When compiling yourself, one should be careful about the following:
-
-a) Compilation directives:
-- X64 - bitboard operations are optimized for x64
-- PORTABLE - no file system operations
-- WINDOWS_RT - Windows RT compatible mode (no book support for now)
-- AGGR_INLINE - Visual Studio 11 beta feature to mark methods for aggressive inlining.
-To compile for Windows RT, please use both PORTABLE and WINDOWS_RT (besides NETFX_CORE) and other directives if you wish.
-
-b) Constants defined in Constants.cs
-- MaterialTableSize and PawnTableSize - make it small if compiling for e.g. mobile
-- NumberOfCPUs - when compiling a portable edition, there is no way to count the number of CPUs,
-this constant should be set for the correct number of CPUs.
-(not needed for Windows RT)
-
-c) Hash size
-- Default or adjusted size of the transposition table (UciOptions.cs)
-
-d) 'Optimize code' checkbox...
-
-e) For mobile platforms and Windows RT one should create an IPlug implementation to be able
-to communicate through UCI and launch the engine in the same way as presented
-in Program.cs.
-The WindowsRT solution has such a sample implementation.
+* Copy all files from src folder into Unit for example /Assets/PortFish/
+* Create class based on IPlag interface to read and write from engine
+* Create a thread:
+      engineThread = new Thread(EngineThread);
+      engineThread.IsBackground = true;
+      engineThread.Start();
+* Create EngineThred function to start engine:
+      engine = new Portfish.Engine();
+      engine.Run(new string[0]);
 
 
 5. Terms of use

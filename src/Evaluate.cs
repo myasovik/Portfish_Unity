@@ -1,40 +1,42 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-
-using Key = System.UInt64;
-using Bitboard = System.UInt64;
-using Move = System.Int32;
-using File = System.Int32;
-using Rank = System.Int32;
-using Score = System.Int32;
+﻿using Bitboard=  System.UInt64;
 using Square = System.Int32;
-using Color = System.Int32;
+using Key = System.UInt64;
 using Value = System.Int32;
-using PieceType = System.Int32;
-using Piece = System.Int32;
-using CastleRight = System.Int32;
-using Depth = System.Int32;
-using Result = System.Int32;
+using Score = System.Int32;
 using ScaleFactor = System.Int32;
 using Phase = System.Int32;
-using TracedType = System.Int32;
-
-using System.Diagnostics;
-using System.Runtime.CompilerServices;
 
 namespace Portfish
 {
+    using System;
+    using System.Diagnostics;
+    using System.Runtime.CompilerServices;
+    using System.Text;
+
     internal sealed class EvalInfo
     {
-        // Pointers to material and pawn hash table entries
-        internal MaterialEntry mi = null;
-        internal PawnEntry pi = null;
-
         // attackedBy[color][piece type] is a bitboard representing all squares
         // attacked by a given color and piece type, attackedBy[color][0] contains
         // all squares attacked by the given color.
-        internal readonly Bitboard[][] attackedBy = new Bitboard[2][]; // 2, 8
+        internal readonly ulong[][] attackedBy = new ulong[ColorC.COLOR_NB][]; // 2, 8
+
+        // kingAdjacentZoneAttacksCount[color] is the number of attacks to squares
+        // directly adjacent to the king of the given color. Pieces which attack
+        // more than one square are counted multiple times. For instance, if black's
+        // king is on g8 and there's a white knight on g5, this knight adds
+        // 2 to kingAdjacentZoneAttacksCount[BLACK].
+        internal readonly int[] kingAdjacentZoneAttacksCount = new int[ColorC.COLOR_NB];
+
+        // kingAttackersCount[color] is the number of pieces of the given color
+        // which attack a square in the kingRing of the enemy king.
+        internal readonly int[] kingAttackersCount = new int[ColorC.COLOR_NB];
+
+        // kingAttackersWeight[color] is the sum of the "weight" of the pieces of the
+        // given color which attack a square in the kingRing of the enemy king. The
+        // weights of the individual piece types are given by the variables
+        // QueenAttackWeight, RookAttackWeight, BishopAttackWeight and
+        // KnightAttackWeight in evaluate.cpp
+        internal readonly int[] kingAttackersWeight = new int[ColorC.COLOR_NB];
 
         // kingRing[color] is the zone around the king which is considered
         // by the king safety evaluation. This consists of the squares directly
@@ -42,31 +44,18 @@ namespace Portfish
         // squares two ranks in front of the king. For instance, if black's king
         // is on g8, kingRing[BLACK] is a bitboard containing the squares f8, h8,
         // f7, g7, h7, f6, g6 and h6.
-        internal readonly Bitboard[] kingRing = new Bitboard[2];
+        internal readonly ulong[] kingRing = new ulong[ColorC.COLOR_NB];
 
-        // kingAttackersCount[color] is the number of pieces of the given color
-        // which attack a square in the kingRing of the enemy king.
-        internal readonly int[] kingAttackersCount = new int[2];
+        // Pointers to material and pawn hash table entries
+        internal MaterialEntry mi;
 
-        // kingAttackersWeight[color] is the sum of the "weight" of the pieces of the
-        // given color which attack a square in the kingRing of the enemy king. The
-        // weights of the individual piece types are given by the variables
-        // QueenAttackWeight, RookAttackWeight, BishopAttackWeight and
-        // KnightAttackWeight in evaluate.cpp
-        internal readonly int[] kingAttackersWeight = new int[2];
-
-        // kingAdjacentZoneAttacksCount[color] is the number of attacks to squares
-        // directly adjacent to the king of the given color. Pieces which attack
-        // more than one square are counted multiple times. For instance, if black's
-        // king is on g8 and there's a white knight on g5, this knight adds
-        // 2 to kingAdjacentZoneAttacksCount[BLACK].
-        internal readonly int[] kingAdjacentZoneAttacksCount = new int[2];
+        internal PawnEntry pi;
 
         public EvalInfo()
         {
-            for (int i = 0; i < 2; i++)
+            for (var i = 0; i < ColorC.COLOR_NB; i++)
             {
-                attackedBy[i] = new Bitboard[8];
+                this.attackedBy[i] = new ulong[PieceTypeC.PIECE_TYPE_NB];
             }
         }
     };
@@ -78,7 +67,7 @@ namespace Portfish
 
         // Evaluation weights, initialized from UCI options
         //enum { Mobility, PassedPawns, Space, KingDangerUs, KingDangerThem };
-        internal static readonly Score[] Weights = new Score[6];
+        internal static readonly int[] Weights = new int[3];
 
         // Internal evaluation weights. These are applied on top of the evaluation
         // weights read from UCI parameters. The purpose is to be able to change
@@ -86,179 +75,271 @@ namespace Portfish
         // parameters at 100, which looks prettier.
         //
         // Values modified by Joona Kiiski
-        internal static readonly Score[] WeightsInternal = {
-              Utils.make_score(252, 344), Utils.make_score(216, 266), Utils.make_score(46, 0), Utils.make_score(247, 0), Utils.make_score(259, 0)
-          };
+        internal static readonly int[] WeightsInternal =
+            {
+                Utils.make_score(252, 344), Utils.make_score(216, 266),
+                Utils.make_score(46, 0)
+            };
 
         // MobilityBonus[PieceType][attacked] contains mobility bonuses for middle and
         // end game, indexed by piece type and number of attacked squares not occupied
         // by friendly pieces.
-        internal static readonly Score[][] MobilityBonus = new Score[][] {
-             new Score[]{}, new Score[]{},
-             new Score[]{ Utils.make_score(-38,-33), Utils.make_score(-25,-23), Utils.make_score(-12,-13), Utils.make_score( 0, -3), Utils.make_score(12,  7), Utils.make_score(25, 17), // Knights
-               Utils.make_score( 31, 22), Utils.make_score( 38, 27), Utils.make_score( 38, 27) },
-             new Score[]{ Utils.make_score(-25,-30), Utils.make_score(-11,-16), Utils.make_score(  3, -2), Utils.make_score(17, 12), Utils.make_score(31, 26), Utils.make_score(45, 40), // Bishops
-               Utils.make_score( 57, 52), Utils.make_score( 65, 60), Utils.make_score( 71, 65), Utils.make_score(74, 69), Utils.make_score(76, 71), Utils.make_score(78, 73),
-               Utils.make_score( 79, 74), Utils.make_score( 80, 75), Utils.make_score( 81, 76), Utils.make_score(81, 76) },
-             new Score[]{ Utils.make_score(-20,-36), Utils.make_score(-14,-19), Utils.make_score( -8, -3), Utils.make_score(-2, 13), Utils.make_score( 4, 29), Utils.make_score(10, 46), // Rooks
-               Utils.make_score( 14, 62), Utils.make_score( 19, 79), Utils.make_score( 23, 95), Utils.make_score(26,106), Utils.make_score(27,111), Utils.make_score(28,114),
-               Utils.make_score( 29,116), Utils.make_score( 30,117), Utils.make_score( 31,118), Utils.make_score(32,118) },
-             new Score[]{ Utils.make_score(-10,-18), Utils.make_score( -8,-13), Utils.make_score( -6, -7), Utils.make_score(-3, -2), Utils.make_score(-1,  3), Utils.make_score( 1,  8), // Queens
-               Utils.make_score(  3, 13), Utils.make_score(  5, 19), Utils.make_score(  8, 23), Utils.make_score(10, 27), Utils.make_score(12, 32), Utils.make_score(15, 34),
-               Utils.make_score( 16, 35), Utils.make_score( 17, 35), Utils.make_score( 18, 35), Utils.make_score(20, 35), Utils.make_score(20, 35), Utils.make_score(20, 35),
-               Utils.make_score( 20, 35), Utils.make_score( 20, 35), Utils.make_score( 20, 35), Utils.make_score(20, 35), Utils.make_score(20, 35), Utils.make_score(20, 35),
-               Utils.make_score( 20, 35), Utils.make_score( 20, 35), Utils.make_score( 20, 35), Utils.make_score(20, 35), Utils.make_score(20, 35), Utils.make_score(20, 35),
-               Utils.make_score( 20, 35), Utils.make_score( 20, 35) }
-          };
+        internal static readonly int[][] MobilityBonus =
+            {
+                new int[] { }, new int[] { },
+                new[]
+                    {
+                        Utils.make_score(-38, -33), Utils.make_score(-25, -23),
+                        Utils.make_score(-12, -13), Utils.make_score(0, -3),
+                        Utils.make_score(12, 7), Utils.make_score(25, 17),
+                        // Knights
+                        Utils.make_score(31, 22), Utils.make_score(38, 27),
+                        Utils.make_score(38, 27)
+                    },
+                new[]
+                    {
+                        Utils.make_score(-25, -30), Utils.make_score(-11, -16),
+                        Utils.make_score(3, -2), Utils.make_score(17, 12),
+                        Utils.make_score(31, 26), Utils.make_score(45, 40),
+                        // Bishops
+                        Utils.make_score(57, 52), Utils.make_score(65, 60),
+                        Utils.make_score(71, 65), Utils.make_score(74, 69),
+                        Utils.make_score(76, 71), Utils.make_score(78, 73),
+                        Utils.make_score(79, 74), Utils.make_score(80, 75),
+                        Utils.make_score(81, 76), Utils.make_score(81, 76)
+                    },
+                new[]
+                    {
+                        Utils.make_score(-20, -36), Utils.make_score(-14, -19),
+                        Utils.make_score(-8, -3), Utils.make_score(-2, 13),
+                        Utils.make_score(4, 29), Utils.make_score(10, 46),
+                        // Rooks
+                        Utils.make_score(14, 62), Utils.make_score(19, 79),
+                        Utils.make_score(23, 95), Utils.make_score(26, 106),
+                        Utils.make_score(27, 111), Utils.make_score(28, 114),
+                        Utils.make_score(29, 116), Utils.make_score(30, 117),
+                        Utils.make_score(31, 118), Utils.make_score(32, 118)
+                    },
+                new[]
+                    {
+                        Utils.make_score(-10, -18), Utils.make_score(-8, -13),
+                        Utils.make_score(-6, -7), Utils.make_score(-3, -2),
+                        Utils.make_score(-1, 3), Utils.make_score(1, 8),
+                        // Queens
+                        Utils.make_score(3, 13), Utils.make_score(5, 19),
+                        Utils.make_score(8, 23), Utils.make_score(10, 27),
+                        Utils.make_score(12, 32), Utils.make_score(15, 34),
+                        Utils.make_score(16, 35), Utils.make_score(17, 35),
+                        Utils.make_score(18, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35),
+                        Utils.make_score(20, 35), Utils.make_score(20, 35)
+                    }
+            };
 
         // OutpostBonus[PieceType][Square] contains outpost bonuses of knights and
         // bishops, indexed by piece type and square (from white's point of view.
-        internal static readonly Value[][] OutpostBonus = new Value[][] {
-          new Value[]{
-          //  A     B     C     D     E     F     G     H
-            0, 0, 0, 0, 0, 0, 0, 0, // Knights
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 4, 8, 8, 4, 0, 0,
-            0, 4,17,26,26,17, 4, 0,
-            0, 8,26,35,35,26, 8, 0,
-            0, 4,17,17,17,17, 4, 0,
-          0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-          new Value[]{
-            0, 0, 0, 0, 0, 0, 0, 0, // Bishops
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 5, 5, 5, 5, 0, 0,
-            0, 5,10,10,10,10, 5, 0,
-            0,10,21,21,21,21,10, 0,
-            0, 5, 8, 8, 8, 8, 5, 0,
-          0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
-          };
+        internal static readonly int[][] OutpostBonus =
+            {
+                new[]
+                    {
+                        //  A     B     C     D     E     F     G     H
+                        0, 0, 0, 0, 0, 0, 0, 0, // Knights
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 8, 8, 4, 0, 0, 0, 4,
+                        17, 26, 26, 17, 4, 0, 0, 8, 26, 35, 35, 26, 8, 0, 0,
+                        4, 17, 17, 17, 17, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0
+                    },
+                new[]
+                    {
+                        0, 0, 0, 0, 0, 0, 0, 0, // Bishops
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 0, 0, 0, 5,
+                        10, 10, 10, 10, 5, 0, 0, 10, 21, 21, 21, 21, 10, 0, 0,
+                        5, 8, 8, 8, 8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0
+                    }
+            };
 
         // ThreatBonus[attacking][attacked] contains threat bonuses according to
         // which piece type attacks which one.
-        internal static readonly Score[][] ThreatBonus = new Score[][] {
-            new Score[]{}, new Score[]{},
-            new Score[]{ Utils.make_score(0, 0), Utils.make_score( 7, 39), Utils.make_score( 0,  0), Utils.make_score(24, 49), Utils.make_score(41,100), Utils.make_score(41,100) }, // KNIGHT
-            new Score[]{ Utils.make_score(0, 0), Utils.make_score( 7, 39), Utils.make_score(24, 49), Utils.make_score( 0,  0), Utils.make_score(41,100), Utils.make_score(41,100) }, // BISHOP
-            new Score[]{ Utils.make_score(0, 0), Utils.make_score(-1, 29), Utils.make_score(15, 49), Utils.make_score(15, 49), Utils.make_score( 0,  0), Utils.make_score(24, 49) }, // ROOK
-            new Score[]{ Utils.make_score(0, 0), Utils.make_score(15, 39), Utils.make_score(15, 39), Utils.make_score(15, 39), Utils.make_score(15, 39), Utils.make_score( 0,  0) }  // QUEEN
-          };
+        internal static readonly int[][] ThreatBonus =
+            {
+                new int[] { }, new int[] { },
+                new[]
+                    {
+                        Utils.make_score(0, 0), Utils.make_score(7, 39),
+                        Utils.make_score(0, 0), Utils.make_score(24, 49),
+                        Utils.make_score(41, 100), Utils.make_score(41, 100)
+                    },
+                // KNIGHT
+                new[]
+                    {
+                        Utils.make_score(0, 0), Utils.make_score(7, 39),
+                        Utils.make_score(24, 49), Utils.make_score(0, 0),
+                        Utils.make_score(41, 100), Utils.make_score(41, 100)
+                    },
+                // BISHOP
+                new[]
+                    {
+                        Utils.make_score(0, 0), Utils.make_score(0, 22),
+                        Utils.make_score(15, 49), Utils.make_score(15, 49),
+                        Utils.make_score(0, 0), Utils.make_score(24, 49)
+                    },
+                // ROOK
+                new[]
+                    {
+                        Utils.make_score(0, 0), Utils.make_score(15, 39),
+                        Utils.make_score(15, 39), Utils.make_score(15, 39),
+                        Utils.make_score(15, 39), Utils.make_score(0, 0)
+                    }
+                // QUEEN
+            };
 
         // ThreatenedByPawnPenalty[PieceType] contains a penalty according to which
         // piece type is attacked by an enemy pawn.
-        internal static readonly Score[] ThreatenedByPawnPenalty = new Score[] {
-            Utils.make_score(0, 0), Utils.make_score(0, 0), Utils.make_score(56, 70), Utils.make_score(56, 70), Utils.make_score(76, 99), Utils.make_score(86, 118)
-          };
+        internal static readonly int[] ThreatenedByPawnPenalty =
+            {
+                Utils.make_score(0, 0), Utils.make_score(0, 0),
+                Utils.make_score(56, 70), Utils.make_score(56, 70),
+                Utils.make_score(76, 99), Utils.make_score(86, 118)
+            };
 
         // Bonus for having the side to move (modified by Joona Kiiski)
-        internal const Score Tempo = 1572875; // Utils.make_score(24, 11);
+        internal const int Tempo = 1572875; // Utils.make_score(24, 11);
 
         // Rooks and queens on the 7th rank (modified by Joona Kiiski)
-        internal const Score RookOn7thBonus = 3080290; // Utils.make_score(47, 98);
-        internal const Score QueenOn7thBonus = 1769526; // Utils.make_score(27, 54);
+        internal const int RookOn7thBonus = ((3 << 16) + 20); // Utils.make_score(3, 20);
+
+        internal const int QueenOn7thBonus = ((1 << 16) + 8); // Utils.make_score(1, 8);
+
+        // Rooks and queens attacking pawns on the same rank
+        internal const int RookOnPawnBonus = ((3 << 16) + 48); // Utils.make_score(3, 48);
+        internal const int QueenOnPawnBonus = ((1 << 16) + 40); // Utils.make_score(1, 40);
 
         // Rooks on open files (modified by Joona Kiiski)
-        internal const Score RookOpenFileBonus = 2818069; // Utils.make_score(43, 21);
-        internal const Score RookHalfOpenFileBonus = 1245194; // Utils.make_score(19, 10);
+        internal const int RookOpenFileBonus = 2818069; // Utils.make_score(43, 21);
+
+        internal const int RookHalfOpenFileBonus = 1245194; // Utils.make_score(19, 10);
 
         // Penalty for rooks trapped inside a friendly king which has lost the right to castle.
-        internal const Value TrappedRookPenalty = (180);
+        internal const int TrappedRookPenalty = (180);
 
         // Penalty for a bishop on a1/h1 (a8/h8 for black) which is trapped by
         // a friendly pawn on b2/g2 (b7/g7 for black). This can obviously only
         // happen in Chess960 games.
-        internal const Score TrappedBishopA1H1Penalty = 6553700; // Utils.make_score(100, 100);
+        internal const int TrappedBishopA1H1Penalty = 6553700; // Utils.make_score(100, 100);
 
         // Penalty for an undefended bishop or knight
-        internal const Score UndefendedMinorPenalty = 1638410; // Utils.make_score(25, 10);
+        internal const int UndefendedMinorPenalty = 1638410; // Utils.make_score(25, 10);
 
         // The SpaceMask[Color] contains the area of the board which is considered
         // by the space evaluation. In the middle game, each side is given a bonus
         // based on how many squares inside this area are safe and available for
         // friendly minor pieces.
-        internal static readonly Bitboard[] SpaceMask = new Bitboard[] {
-            (1UL << SquareC.SQ_C2) | (1UL << SquareC.SQ_D2) | (1UL << SquareC.SQ_E2) | (1UL << SquareC.SQ_F2) |
-            (1UL << SquareC.SQ_C3) | (1UL << SquareC.SQ_D3) | (1UL << SquareC.SQ_E3) | (1UL << SquareC.SQ_F3) |
-            (1UL << SquareC.SQ_C4) | (1UL << SquareC.SQ_D4) | (1UL << SquareC.SQ_E4) | (1UL << SquareC.SQ_F4),
-            (1UL << SquareC.SQ_C7) | (1UL << SquareC.SQ_D7) | (1UL << SquareC.SQ_E7) | (1UL << SquareC.SQ_F7) |
-            (1UL << SquareC.SQ_C6) | (1UL << SquareC.SQ_D6) | (1UL << SquareC.SQ_E6) | (1UL << SquareC.SQ_F6) |
-            (1UL << SquareC.SQ_C5) | (1UL << SquareC.SQ_D5) | (1UL << SquareC.SQ_E5) | (1UL << SquareC.SQ_F5)
-          };
+        internal static readonly ulong[] SpaceMask =
+            {
+                (1UL << SquareC.SQ_C2) | (1UL << SquareC.SQ_D2)
+                | (1UL << SquareC.SQ_E2) | (1UL << SquareC.SQ_F2)
+                | (1UL << SquareC.SQ_C3) | (1UL << SquareC.SQ_D3)
+                | (1UL << SquareC.SQ_E3) | (1UL << SquareC.SQ_F3)
+                | (1UL << SquareC.SQ_C4) | (1UL << SquareC.SQ_D4)
+                | (1UL << SquareC.SQ_E4) | (1UL << SquareC.SQ_F4),
+                (1UL << SquareC.SQ_C7) | (1UL << SquareC.SQ_D7)
+                | (1UL << SquareC.SQ_E7) | (1UL << SquareC.SQ_F7)
+                | (1UL << SquareC.SQ_C6) | (1UL << SquareC.SQ_D6)
+                | (1UL << SquareC.SQ_E6) | (1UL << SquareC.SQ_F6)
+                | (1UL << SquareC.SQ_C5) | (1UL << SquareC.SQ_D5)
+                | (1UL << SquareC.SQ_E5) | (1UL << SquareC.SQ_F5)
+            };
 
         // King danger constants and variables. The king danger scores are taken
         // from the KingDangerTable[]. Various little "meta-bonuses" measuring
         // the strength of the enemy attack are added up into an integer, which
         // is used as an index to KingDangerTable[].
         //
+
+        // King safety evaluation is asymmetrical and different for us (root color)
+        // and for our opponent. These values are used to init KingDangerTable.
+        internal static readonly int[] KingDangerWeights = { 259, 247 };
+
         // KingAttackWeights[PieceType] contains king attack weights by piece type
-        internal static readonly int[] KingAttackWeights = new int[] { 0, 0, 2, 2, 3, 5 };
+        internal static readonly int[] KingAttackWeights = { 0, 0, 2, 2, 3, 5 };
 
         // Bonuses for enemy's safe checks
         internal const int QueenContactCheckBonus = 6;
+
         internal const int RookContactCheckBonus = 4;
+
         internal const int QueenCheckBonus = 3;
+
         internal const int RookCheckBonus = 2;
+
         internal const int BishopCheckBonus = 1;
+
         internal const int KnightCheckBonus = 1;
 
         // InitKingDanger[Square] contains penalties based on the position of the
         // defending king, indexed by king's square (from white's point of view).
-        internal static readonly int[] InitKingDanger = new int[] {
-             2,  0,  2,  5,  5,  2,  0,  2,
-             2,  2,  4,  8,  8,  4,  2,  2,
-             7, 10, 12, 12, 12, 12, 10,  7,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15
-          };
+        internal static readonly int[] InitKingDanger =
+            {
+                2, 0, 2, 5, 5, 2, 0, 2, 2, 2, 4, 8, 8, 4, 2, 2, 7, 10, 12, 12,
+                12, 12, 10, 7, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+                15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+                15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+            };
 
         // KingDangerTable[Color][attackUnits] contains the actual king danger
         // weighted scores, indexed by color and by a calculated integer number.
-        internal static readonly Score[][] KingDangerTable = new Score[2][]; // 2, 128
+        internal static readonly int[][] KingDangerTable = new int[ColorC.COLOR_NB][]; // 2, 128
 
         // TracedTerms[Color][PieceType || TracedType] contains a breakdown of the
         // evaluation terms, used when tracing.
-        internal static readonly Score[][] TracedScores = new Score[2][]; // 2, 16
+        internal static readonly int[][] TracedScores = new int[ColorC.COLOR_NB][]; // 2, 16
+
         internal static StringBuilder TraceStream = new StringBuilder();
 
-        private const Value MaxSlope = (30);
-        private const Value Peak = (1280);
+        private const int MaxSlope = (30);
 
-        internal static Color RootColor;
+        private const int Peak = (1280);
 
         internal static void init()
         {
             // Alloc arrays
-            TracedScores[0] = new Score[16];
-            TracedScores[1] = new Score[16];
-            KingDangerTable[0] = new Score[128];
-            KingDangerTable[1] = new Score[128];
+            TracedScores[0] = new int[16];
+            TracedScores[1] = new int[16];
+            KingDangerTable[0] = new int[128];
+            KingDangerTable[1] = new int[128];
 
-            // King safety is asymmetrical. Our king danger level is weighted by
-            // "Cowardice" UCI parameter, instead the opponent one by "Aggressiveness".
-            // If running in analysis mode, make sure we use symmetrical king safety. We
-            // do this by replacing both Weights[kingDangerUs] and Weights[kingDangerThem]
-            // by their average.
-            Weights[EvalWeightC.Mobility] = weight_option("Mobility (Middle Game)", "Mobility (Endgame)", WeightsInternal[EvalWeightC.Mobility]);
-            Weights[EvalWeightC.PassedPawns] = weight_option("Passed Pawns (Middle Game)", "Passed Pawns (Endgame)", WeightsInternal[EvalWeightC.PassedPawns]);
+            Weights[EvalWeightC.Mobility] = weight_option(
+                "Mobility (Middle Game)",
+                "Mobility (Endgame)",
+                WeightsInternal[EvalWeightC.Mobility]);
+            Weights[EvalWeightC.PassedPawns] = weight_option(
+                "Passed Pawns (Middle Game)",
+                "Passed Pawns (Endgame)",
+                WeightsInternal[EvalWeightC.PassedPawns]);
             Weights[EvalWeightC.Space] = weight_option("Space", "Space", WeightsInternal[EvalWeightC.Space]);
-            Weights[EvalWeightC.KingDangerUs] = weight_option("Cowardice", "Cowardice", WeightsInternal[EvalWeightC.KingDangerUs]);
-            Weights[EvalWeightC.KingDangerThem] = weight_option("Aggressiveness", "Aggressiveness", WeightsInternal[EvalWeightC.KingDangerThem]);
+
+            int[] KingDanger = { KingDangerWeights[0], KingDangerWeights[1] };
 
             // If running in analysis mode, make sure we use symmetrical king safety. We do this
             // by replacing both Weights[kingDangerUs] and Weights[kingDangerThem] by their average.
             if (bool.Parse(OptionMap.Instance["UCI_AnalyseMode"].v))
             {
-                Weights[EvalWeightC.KingDangerUs] = Weights[EvalWeightC.KingDangerThem] = (Weights[EvalWeightC.KingDangerUs] + Weights[EvalWeightC.KingDangerThem]) / 2;
+                KingDanger[0] = KingDanger[1] = (KingDanger[0] + KingDanger[1]) / 2;
             }
 
             for (int t = 0, i = 1; i < 100; i++)
             {
                 t = Math.Min(Peak, Math.Min((int)(0.4 * i * i), t + MaxSlope));
 
-                KingDangerTable[1][i] = Utils.apply_weight(Utils.make_score(t, 0), Weights[EvalWeightC.KingDangerUs]);
-                KingDangerTable[0][i] = Utils.apply_weight(Utils.make_score(t, 0), Weights[EvalWeightC.KingDangerThem]);
+                KingDangerTable[0][i] = Utils.apply_weight(Utils.make_score(t, 0), Utils.make_score(KingDanger[0], 0));
+                KingDangerTable[1][i] = Utils.apply_weight(Utils.make_score(t, 0), Utils.make_score(KingDanger[1], 0));
             }
         }
 
@@ -267,10 +348,10 @@ namespace Portfish
         /// evaluation term. Used mainly for debugging.
         internal static string trace(Position pos)
         {
-            Value margin = 0;
+            var margin = 0;
             string totals;
 
-            RootColor = pos.sideToMove;
+            Search.RootColor = pos.sideToMove;
 
             TraceStream.Remove(0, TraceStream.Length);
             Array.Clear(TracedScores[0], 0, 16);
@@ -310,14 +391,14 @@ namespace Portfish
         /// evaluate() is the main evaluation function. It always computes two
         /// values, an endgame score and a middle game score, and interpolates
         /// between them based on the remaining material.
-        internal static Value do_evaluate(bool Trace, Position pos, ref Value margin)
+        internal static int do_evaluate(bool Trace, Position pos, ref int margin)
         {
             Debug.Assert(!pos.in_check());
 
-            EvalInfo ei = EvalInfoBroker.GetObject();
+            var ei = EvalInfoBroker.GetObject();
 
             Value marginsWHITE, marginsBLACK;
-            Score score = 0, mobilityWhite = 0, mobilityBlack = 0;
+            int score = 0, mobilityWhite = 0, mobilityBlack = 0;
 
             // margins[] store the uncertainty estimation of position's evaluation
             // that typically is used by the search for pruning decisions.
@@ -337,8 +418,9 @@ namespace Portfish
             if (ei.mi.evaluationFunction != null)
             {
                 margin = ValueC.VALUE_ZERO;
-                Value retval = ei.mi.evaluationFunction(ei.mi.evaluationFunctionColor, pos);
-                ei.pi = null; ei.mi = null;
+                var retval = ei.mi.evaluationFunction(ei.mi.evaluationFunctionColor, pos);
+                ei.pi = null;
+                ei.mi = null;
                 EvalInfoBroker.Free();
                 return retval;
             }
@@ -353,16 +435,17 @@ namespace Portfish
 
             // Evaluate pieces and mobility
             score += evaluate_pieces_of_color(ColorC.WHITE, Trace, pos, ei, ref mobilityWhite)
-                    - evaluate_pieces_of_color(ColorC.BLACK, Trace, pos, ei, ref mobilityBlack);
+                     - evaluate_pieces_of_color(ColorC.BLACK, Trace, pos, ei, ref mobilityBlack);
 
-            score += (
-                ((((int)(((((mobilityWhite - mobilityBlack) + 32768) & ~0xffff) / 0x10000)) * (((Weights[EvalWeightC.Mobility] + 32768) & ~0xffff) / 0x10000)) / 0x100) << 16) +
-                (((int)(((Int16)((mobilityWhite - mobilityBlack) & 0xffff))) * ((Int16)(Weights[EvalWeightC.Mobility] & 0xffff))) / 0x100)
-            );
+            score += (((((((mobilityWhite - mobilityBlack) + 32768) & ~0xffff) / 0x10000
+                         * (((Weights[EvalWeightC.Mobility] + 32768) & ~0xffff) / 0x10000)) / 0x100) << 16)
+                      + (((short)((mobilityWhite - mobilityBlack) & 0xffff)
+                          * ((short)(Weights[EvalWeightC.Mobility] & 0xffff))) / 0x100));
 
             // Evaluate kings after all other pieces because we need complete attack
             // information when computing the king safety evaluation.
-            score += evaluate_king(ColorC.WHITE, Trace, pos, ei, ref marginsWHITE, ref marginsBLACK) - evaluate_king(ColorC.BLACK, Trace, pos, ei, ref marginsWHITE, ref marginsBLACK);
+            score += evaluate_king(ColorC.WHITE, Trace, pos, ei, ref marginsWHITE, ref marginsBLACK)
+                     - evaluate_king(ColorC.BLACK, Trace, pos, ei, ref marginsWHITE, ref marginsBLACK);
 
             // Evaluate tactical threats, we need full attack information including king
             score += evaluate_threats(ColorC.WHITE, pos, ei) - evaluate_threats(ColorC.BLACK, pos, ei);
@@ -371,7 +454,7 @@ namespace Portfish
             score += evaluate_passed_pawns(ColorC.WHITE, pos, ei) - evaluate_passed_pawns(ColorC.BLACK, pos, ei);
 
             // If one side has only a king, check whether exists any unstoppable passed pawn
-            if ((pos.st.npMaterialWHITE==0) || (pos.st.npMaterialBLACK==0))
+            if ((pos.st.npMaterialWHITE == 0) || (pos.st.npMaterialBLACK == 0))
             {
                 score += evaluate_unstoppable_pawns(pos, ei);
             }
@@ -379,47 +462,56 @@ namespace Portfish
             // Evaluate space for both sides, only in middle-game.
             if (ei.mi.spaceWeight != 0)
             {
-                int s = evaluate_space(ColorC.WHITE, pos, ei) - evaluate_space(ColorC.BLACK, pos, ei);
-                score += (((((int)((((((s * ei.mi.spaceWeight) << 16) + 32768) & ~0xffff) / 0x10000)) * (((Weights[EvalWeightC.Space] + 32768) & ~0xffff) / 0x10000)) / 0x100) << 16) 
-                    + (((int)(((Int16)(((s * ei.mi.spaceWeight) << 16) & 0xffff))) * ((Int16)(Weights[EvalWeightC.Space] & 0xffff))) / 0x100));
+                var s = evaluate_space(ColorC.WHITE, pos, ei) - evaluate_space(ColorC.BLACK, pos, ei);
+                score += ((((((((s * ei.mi.spaceWeight) << 16) + 32768) & ~0xffff) / 0x10000
+                             * (((Weights[EvalWeightC.Space] + 32768) & ~0xffff) / 0x10000)) / 0x100) << 16)
+                          + (((short)(((s * ei.mi.spaceWeight) << 16) & 0xffff)
+                              * ((short)(Weights[EvalWeightC.Space] & 0xffff))) / 0x100));
             }
 
             // Scale winning side if position is more drawish that what it appears
-            ScaleFactor sf = ((Int16)(score & 0xffff)) > ValueC.VALUE_DRAW ? ei.mi.scale_factor_WHITE(pos) : ei.mi.scale_factor_BLACK(pos);
+            var sf = ((short)(score & 0xffff)) > ValueC.VALUE_DRAW
+                         ? ei.mi.scale_factor_WHITE(pos)
+                         : ei.mi.scale_factor_BLACK(pos);
 
             // If we don't already have an unusual scale factor, check for opposite
             // colored bishop endgames, and use a lower scale for those.
             if (ei.mi.gamePhase < PhaseC.PHASE_MIDGAME
-                && 
-                (
-                    pos.pieceCount[ColorC.WHITE][PieceTypeC.BISHOP] == 1
-                    && 
-                    pos.pieceCount[ColorC.BLACK][PieceTypeC.BISHOP] == 1
-                    && 
-                    (((((pos.pieceList[ColorC.WHITE][PieceTypeC.BISHOP][0] ^ pos.pieceList[ColorC.BLACK][PieceTypeC.BISHOP][0]) >> 3) ^ (pos.pieceList[ColorC.WHITE][PieceTypeC.BISHOP][0] ^ pos.pieceList[ColorC.BLACK][PieceTypeC.BISHOP][0])) & 1) != 0)
-                )
+                && (pos.pieceCount[ColorC.WHITE][PieceTypeC.BISHOP] == 1
+                    && pos.pieceCount[ColorC.BLACK][PieceTypeC.BISHOP] == 1
+                    && (((((pos.pieceList[ColorC.WHITE][PieceTypeC.BISHOP][0]
+                            ^ pos.pieceList[ColorC.BLACK][PieceTypeC.BISHOP][0]) >> 3)
+                          ^ (pos.pieceList[ColorC.WHITE][PieceTypeC.BISHOP][0]
+                             ^ pos.pieceList[ColorC.BLACK][PieceTypeC.BISHOP][0])) & 1) != 0))
                 && sf == ScaleFactorC.SCALE_FACTOR_NORMAL)
             {
                 // Only the two bishops ?
-                if (pos.st.npMaterialWHITE == Constants.BishopValueMidgame && pos.st.npMaterialBLACK == Constants.BishopValueMidgame)
+                if (pos.st.npMaterialWHITE == Constants.BishopValueMidgame
+                    && pos.st.npMaterialBLACK == Constants.BishopValueMidgame)
                 {
                     // Check for KBP vs KB with only a single pawn that is almost
                     // certainly a draw or at least two pawns.
-                    sf = (pos.pieceCount[ColorC.WHITE][PieceTypeC.PAWN] + pos.pieceCount[ColorC.BLACK][PieceTypeC.PAWN] == 1) ? (8) : (32);
+                    sf = (pos.pieceCount[ColorC.WHITE][PieceTypeC.PAWN] + pos.pieceCount[ColorC.BLACK][PieceTypeC.PAWN]
+                          == 1)
+                             ? (8)
+                             : (32);
                 }
                 else
+                {
                     // Endgame with opposite-colored bishops, but also other pieces. Still
                     // a bit drawish, but not as drawish as with only the two bishops.
                     sf = (50);
+                }
             }
 
             // Interpolate between the middle game and the endgame score
             margin = pos.sideToMove == ColorC.WHITE ? marginsWHITE : marginsBLACK;
 
             // interpolate
-            int ev = (((Int16)(score & 0xffff)) * (int)(sf)) / ScaleFactorC.SCALE_FACTOR_NORMAL;
-            int result = ((((score + 32768) & ~0xffff) / 0x10000) * (int)(ei.mi.gamePhase) + ev * (int)(128 - ei.mi.gamePhase)) / 128;
-            Value v = ((result + GrainSize / 2) & ~(GrainSize - 1));
+            //Value v = interpolate(score, ei.mi.game_phase(), sf);
+            var ev = (((short)(score & 0xffff)) * sf) / ScaleFactorC.SCALE_FACTOR_NORMAL;
+            var result = ((((score + 32768) & ~0xffff) / 0x10000) * ei.mi.gamePhase + ev * (128 - ei.mi.gamePhase)) / 128;
+            var v = ((result + GrainSize / 2) & ~(GrainSize - 1));
 
             // In case of tracing add all single evaluation contributions for both white and black
             if (Trace)
@@ -427,13 +519,25 @@ namespace Portfish
                 trace_add(TracedTypeC.PST, pos.psq_score());
                 trace_add(TracedTypeC.IMBALANCE, ei.mi.material_value());
                 trace_add(PieceTypeC.PAWN, ei.pi.pawns_value());
-                trace_add(TracedTypeC.MOBILITY, Utils.apply_weight(mobilityWhite, Weights[EvalWeightC.Mobility]), Utils.apply_weight(mobilityBlack, Weights[EvalWeightC.Mobility]));
-                trace_add(TracedTypeC.THREAT, evaluate_threats(ColorC.WHITE, pos, ei), evaluate_threats(ColorC.BLACK, pos, ei));
-                trace_add(TracedTypeC.PASSED, evaluate_passed_pawns(ColorC.WHITE, pos, ei), evaluate_passed_pawns(ColorC.BLACK, pos, ei));
+                trace_add(
+                    TracedTypeC.MOBILITY,
+                    Utils.apply_weight(mobilityWhite, Weights[EvalWeightC.Mobility]),
+                    Utils.apply_weight(mobilityBlack, Weights[EvalWeightC.Mobility]));
+                trace_add(
+                    TracedTypeC.THREAT,
+                    evaluate_threats(ColorC.WHITE, pos, ei),
+                    evaluate_threats(ColorC.BLACK, pos, ei));
+                trace_add(
+                    TracedTypeC.PASSED,
+                    evaluate_passed_pawns(ColorC.WHITE, pos, ei),
+                    evaluate_passed_pawns(ColorC.BLACK, pos, ei));
                 trace_add(TracedTypeC.UNSTOPPABLE, evaluate_unstoppable_pawns(pos, ei));
-                Score w = Utils.make_score(ei.mi.space_weight() * evaluate_space(ColorC.WHITE, pos, ei), 0);
-                Score b = Utils.make_score(ei.mi.space_weight() * evaluate_space(ColorC.BLACK, pos, ei), 0);
-                trace_add(TracedTypeC.SPACE, Utils.apply_weight(w, Weights[EvalWeightC.Space]), Utils.apply_weight(b, Weights[EvalWeightC.Space]));
+                var w = Utils.make_score(ei.mi.space_weight() * evaluate_space(ColorC.WHITE, pos, ei), 0);
+                var b = Utils.make_score(ei.mi.space_weight() * evaluate_space(ColorC.BLACK, pos, ei), 0);
+                trace_add(
+                    TracedTypeC.SPACE,
+                    Utils.apply_weight(w, Weights[EvalWeightC.Space]),
+                    Utils.apply_weight(b, Weights[EvalWeightC.Space]));
                 trace_add(TracedTypeC.TOTAL, score);
 
                 TraceStream.Append("\nUncertainty margin: White: ");
@@ -451,7 +555,8 @@ namespace Portfish
                 TraceStream.Append(FormatDouble(to_cp(v), null, false));
             }
 
-            ei.pi = null; ei.mi = null;
+            ei.pi = null;
+            ei.mi = null;
             EvalInfoBroker.Free();
 
             return pos.sideToMove == ColorC.WHITE ? v : -v;
@@ -459,16 +564,18 @@ namespace Portfish
 
         // init_eval_info() initializes king bitboards for given color adding
         // pawn attacks. To be done at the beginning of the evaluation.
-        static void init_eval_info(Color Us, Position pos, EvalInfo ei)
+        private static void init_eval_info(int Us, Position pos, EvalInfo ei)
         {
-            Color Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
+            var Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
 
-            Bitboard b = ei.attackedBy[Them][PieceTypeC.KING] = Utils.StepAttacksBB_KING[pos.pieceList[Them][PieceTypeC.KING][0]];
+            var b =
+                ei.attackedBy[Them][PieceTypeC.KING] = Utils.StepAttacksBB_KING[pos.pieceList[Them][PieceTypeC.KING][0]];
             ei.attackedBy[Us][PieceTypeC.PAWN] = (Us == ColorC.WHITE) ? ei.pi.pawnAttacksWHITE : ei.pi.pawnAttacksBLACK;
 
             // Init king safety tables only if we are going to use them
             if ((pos.pieceCount[Us][PieceTypeC.QUEEN] != 0)
-                && (Us == 0 ? pos.st.npMaterialWHITE : pos.st.npMaterialBLACK) >= Constants.QueenValueMidgame + Constants.RookValueMidgame)
+                && (Us == 0 ? pos.st.npMaterialWHITE : pos.st.npMaterialBLACK)
+                > Constants.QueenValueMidgame + Constants.RookValueMidgame)
             {
                 ei.kingRing[Them] = (b | (Us == ColorC.WHITE ? b >> 8 : b << 8));
                 b &= ei.attackedBy[Us][PieceTypeC.PAWN];
@@ -477,45 +584,55 @@ namespace Portfish
             }
             else
             {
-                ei.kingRing[Them] = 0; ei.kingAttackersCount[Us] = 0;
+                ei.kingRing[Them] = 0;
+                ei.kingAttackersCount[Us] = 0;
             }
         }
 
         // evaluate_threats<>() assigns bonuses according to the type of attacking piece
         // and the type of attacked one.
-        static Score evaluate_threats(Color Us, Position pos, EvalInfo ei)
+        private static int evaluate_threats(int Us, Position pos, EvalInfo ei)
         {
-            Color Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
+            var Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
 
-            Bitboard b, undefendedMinors, weakEnemies;
-            Score score = ScoreC.SCORE_ZERO;
+            ulong b, undefendedMinors, weakEnemies;
+            var score = ScoreC.SCORE_ZERO;
 
             // Undefended minors get penalized even if not under attack
-            undefendedMinors = pos.byColorBB[Them]
-                                 & (pos.byTypeBB[PieceTypeC.BISHOP] | pos.byTypeBB[PieceTypeC.KNIGHT])
-                                 & ~ei.attackedBy[Them][0];
+            undefendedMinors = pos.byColorBB[Them] & (pos.byTypeBB[PieceTypeC.BISHOP] | pos.byTypeBB[PieceTypeC.KNIGHT])
+                               & ~ei.attackedBy[Them][0];
 
             if (undefendedMinors != 0)
-                score += ((undefendedMinors & (undefendedMinors - 1)) != 0) ? UndefendedMinorPenalty * 2 : UndefendedMinorPenalty;
+            {
+                score += (Utils.more_than_one(undefendedMinors))
+                             ? UndefendedMinorPenalty * 2
+                             : UndefendedMinorPenalty;
+            }
 
             // Enemy pieces not defended by a pawn and under our attack
-            weakEnemies = pos.byColorBB[Them]
-                                  & ~ei.attackedBy[Them][PieceTypeC.PAWN]
-                                  & ei.attackedBy[Us][0];
+            weakEnemies = pos.byColorBB[Them] & ~ei.attackedBy[Them][PieceTypeC.PAWN] & ei.attackedBy[Us][0];
 
             if (weakEnemies == 0)
+            {
                 return score;
+            }
 
             // Add bonus according to type of attacked enemy piece and to the
             // type of attacking piece, from knights to queens. Kings are not
             // considered because are already handled in king evaluation.
-            for (PieceType pt1 = PieceTypeC.KNIGHT; pt1 < PieceTypeC.KING; pt1++)
+            for (var pt1 = PieceTypeC.KNIGHT; pt1 < PieceTypeC.KING; pt1++)
             {
                 b = ei.attackedBy[Us][pt1] & weakEnemies;
                 if (b != 0)
-                    for (PieceType pt2 = PieceTypeC.PAWN; pt2 < PieceTypeC.KING; pt2++)
+                {
+                    for (var pt2 = PieceTypeC.PAWN; pt2 < PieceTypeC.KING; pt2++)
+                    {
                         if ((b & pos.byTypeBB[pt2]) != 0)
+                        {
                             score += ThreatBonus[pt1][pt2];
+                        }
+                    }
+                }
             }
 
             return score;
@@ -523,46 +640,47 @@ namespace Portfish
 
         // evaluate_pieces_of_color<>() assigns bonuses and penalties to all the
         // pieces of a given color.
-        static Score evaluate_pieces_of_color(Color Us, bool Trace, Position pos, EvalInfo ei, ref Score mobility)
+        private static int evaluate_pieces_of_color(int Us, bool Trace, Position pos, EvalInfo ei, ref int mobility)
         {
-            Color Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
+            var Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
             mobility = ScoreC.SCORE_ZERO;
 
             // Do not include in mobility squares protected by enemy pawns or occupied by our pieces
-            Bitboard mobilityArea = ~(ei.attackedBy[Them][PieceTypeC.PAWN] | pos.byColorBB[Us]);
+            var mobilityArea = ~(ei.attackedBy[Them][PieceTypeC.PAWN] | pos.byColorBB[Us]);
 
             #region Evaluate pieces
 
-            Bitboard b = 0;
-            int plPos = 0;
-            Square s, ksq;
+            ulong between = 0;
+            var plPos = 0;
+            int s, ksq;
             int mob;
-            File f;
-            Score score, scores = ScoreC.SCORE_ZERO;
+            int f;
+            int score, scores = ScoreC.SCORE_ZERO;
 
-            Bitboard attackedByThemKing = ei.attackedBy[Them][PieceTypeC.KING];
-            Bitboard attackedByThemPawn = ei.attackedBy[Them][PieceTypeC.PAWN];
-            Bitboard kingRingThem = ei.kingRing[Them];
+            var attackedByThemKing = ei.attackedBy[Them][PieceTypeC.KING];
+            var attackedByThemPawn = ei.attackedBy[Them][PieceTypeC.PAWN];
+            var kingRingThem = ei.kingRing[Them];
 
-            for (PieceType Piece = PieceTypeC.KNIGHT; Piece < PieceTypeC.KING; Piece++)
+            for (var Piece = PieceTypeC.KNIGHT; Piece < PieceTypeC.KING; Piece++)
             {
                 score = ScoreC.SCORE_ZERO;
                 ei.attackedBy[Us][Piece] = 0;
-                Square[] pl = pos.pieceList[Us][Piece];
+                var pl = pos.pieceList[Us][Piece];
                 plPos = 0;
                 while ((s = pl[plPos++]) != SquareC.SQ_NONE)
                 {
                     // Find attacked squares, including x-ray attacks for bishops and rooks
                     if (Piece == PieceTypeC.KNIGHT)
                     {
-                        b = Utils.StepAttacksBB_KNIGHT[s];
+                        between = Utils.StepAttacksBB_KNIGHT[s];
                     }
                     else if (Piece == PieceTypeC.QUEEN)
                     {
 #if X64
                         b = Utils.BAttacks[s][(((pos.occupied_squares & Utils.BMasks[s]) * Utils.BMagics[s]) >> Utils.BShifts[s])] | Utils.RAttacks[s][(((pos.occupied_squares & Utils.RMasks[s]) * Utils.RMagics[s]) >> Utils.RShifts[s])];
 #else
-                        b = Utils.bishop_attacks_bb(s, pos.occupied_squares) | Utils.rook_attacks_bb(s, pos.occupied_squares);
+                        between = Utils.bishop_attacks_bb(s, pos.occupied_squares)
+                            | Utils.rook_attacks_bb(s, pos.occupied_squares);
 #endif
                     }
                     else if (Piece == PieceTypeC.BISHOP)
@@ -572,7 +690,7 @@ namespace Portfish
                               (pos.occupied_squares ^ (pos.byTypeBB[PieceTypeC.QUEEN] & pos.byColorBB[Us]))
                             & Utils.BMasks[s]) * Utils.BMagics[s]) >> Utils.BShifts[s])];
 #else
-                        b = Utils.bishop_attacks_bb(s, pos.occupied_squares ^ pos.pieces_PTC(PieceTypeC.QUEEN, Us));
+                        between = Utils.bishop_attacks_bb(s, pos.occupied_squares ^ pos.pieces_PTC(PieceTypeC.QUEEN, Us));
 #endif
                     }
                     else if (Piece == PieceTypeC.ROOK)
@@ -582,19 +700,21 @@ namespace Portfish
                               (pos.occupied_squares ^ ((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN]) & pos.byColorBB[Us]))
                             & Utils.RMasks[s]) * Utils.RMagics[s]) >> Utils.RShifts[s])];
 #else
-                        b = Utils.rook_attacks_bb(s, pos.occupied_squares ^ pos.pieces(PieceTypeC.ROOK, PieceTypeC.QUEEN, Us));
+                        between = Utils.rook_attacks_bb(
+                            s,
+                            pos.occupied_squares ^ pos.pieces(PieceTypeC.ROOK, PieceTypeC.QUEEN, Us));
 #endif
                     }
 
                     // Update attack info
-                    ei.attackedBy[Us][Piece] |= b;
+                    ei.attackedBy[Us][Piece] |= between;
 
                     // King attacks
-                    if ((b & kingRingThem) != 0)
+                    if ((between & kingRingThem) != 0)
                     {
                         ei.kingAttackersCount[Us]++;
                         ei.kingAttackersWeight[Us] += KingAttackWeights[Piece];
-                        Bitboard bb = (b & attackedByThemKing);//ei.attackedBy[Them][PieceTypeC.KING]);
+                        var bb = (between & attackedByThemKing); //ei.attackedBy[Them][PieceTypeC.KING]);
                         if (bb != 0)
                         {
 #if X64
@@ -624,30 +744,11 @@ namespace Portfish
                         mob = (int)((bmob * 0x0101010101010101UL) >> 56);
                     }
 #else
-                    mob = (Piece != PieceTypeC.QUEEN ? Bitcount.popcount_1s_Max15(b & mobilityArea) : Bitcount.popcount_1s_Full(b & mobilityArea));
+                    mob = (Piece != PieceTypeC.QUEEN
+                               ? Bitcount.popcount_1s_Max15(between & mobilityArea)
+                               : Bitcount.popcount_1s_Full(between & mobilityArea));
 #endif
                     mobility += MobilityBonus[Piece][mob];
-
-                    // Add a bonus if a slider is pinning an enemy piece
-                    if (
-                        (Piece == PieceTypeC.BISHOP || Piece == PieceTypeC.ROOK || Piece == PieceTypeC.QUEEN)
-                        &&
-                        ((Utils.PseudoAttacks[Piece][pos.pieceList[Them][PieceTypeC.KING][0]] & Utils.SquareBB[s]) != 0)
-                        )
-                    {
-                        b = Utils.BetweenBB[s][pos.pieceList[Them][PieceTypeC.KING][0]] & pos.occupied_squares;
-
-                        Debug.Assert(b != 0);
-
-                        if (((b & (b - 1)) == 0) && ((b & pos.byColorBB[Them]) != 0))
-                        {
-#if X64
-                            score += ThreatBonus[Piece][pos.board[Utils.BSFTable[((b & (0xffffffffffffffff - b + 1)) * 0x218A392CD3D5DBFUL) >> 58]] & 7];
-#else
-                            score += ThreatBonus[Piece][pos.board[Utils.first_1(b)] & 7];
-#endif
-                        }
-                    }
 
                     // Decrease score if we are attacked by an enemy pawn. Remaining part
                     // of threat evaluation must be done later when we have full attack info.
@@ -655,30 +756,38 @@ namespace Portfish
                     {
                         score -= ThreatenedByPawnPenalty[Piece];
                     }
+                    else if ((Piece == PieceTypeC.BISHOP)
+                        && ((Utils.PseudoAttacks[Piece][pos.pieceList[Them][PieceTypeC.KING][0]] & Utils.SquareBB[s])
+                            != 0))
+                    {
+                        between = Utils.BetweenBB[s][pos.pieceList[Them][PieceTypeC.KING][0]] & pos.occupied_squares;
+
+                        if (!Utils.more_than_one(between))
+                        {
+                            score += Utils.make_score(15, 25);
+                        }
+                    }
 
                     // Bishop and knight outposts squares
-                    if (
-                         (Piece == PieceTypeC.BISHOP || Piece == PieceTypeC.KNIGHT)
-                         &&
-                         (((pos.byTypeBB[PieceTypeC.PAWN] & pos.byColorBB[Them]) & Utils.AttackSpanMask[Us][s]) == 0)
-                         )
+                    if ((Piece == PieceTypeC.BISHOP || Piece == PieceTypeC.KNIGHT)
+                        && (((pos.byTypeBB[PieceTypeC.PAWN] & pos.byColorBB[Them]) & Utils.AttackSpanMask[Us][s]) == 0))
                     {
                         #region Evaluate outposts inlined
 
                         // evaluate_outposts() evaluates bishop and knight outposts squares
 
                         // Initial bonus based on square
-                        Value bonus = OutpostBonus[Piece == PieceTypeC.BISHOP ? 1 : 0][s ^ (Us * 56)];
+                        var bonus = OutpostBonus[Piece == PieceTypeC.BISHOP ? 1 : 0][s ^ (Us * 56)];
 
                         // Increase bonus if supported by pawn, especially if the opponent has
                         // no minor piece which can exchange the outpost piece.
                         if ((bonus != 0) && ((ei.attackedBy[Us][PieceTypeC.PAWN] & Utils.SquareBB[s]) != 0))
                         {
-                            if (
-                                ((pos.byTypeBB[PieceTypeC.KNIGHT] & pos.byColorBB[Them]) == 0)
-                                &&
-                                (((((0xAA55AA55AA55AA55UL & Utils.SquareBB[s]) != 0) ? 0xAA55AA55AA55AA55UL : ~0xAA55AA55AA55AA55UL) & (pos.byTypeBB[PieceTypeC.BISHOP] & pos.byColorBB[Them])) == 0)
-                                )
+                            if (((pos.byTypeBB[PieceTypeC.KNIGHT] & pos.byColorBB[Them]) == 0)
+                                && (((((0xAA55AA55AA55AA55UL & Utils.SquareBB[s]) != 0)
+                                          ? 0xAA55AA55AA55AA55UL
+                                          : ~0xAA55AA55AA55AA55UL)
+                                     & (pos.byTypeBB[PieceTypeC.BISHOP] & pos.byColorBB[Them])) == 0))
                             {
                                 bonus += bonus + bonus / 2;
                             }
@@ -692,18 +801,20 @@ namespace Portfish
                         #endregion
                     }
 
-                    // Queen or rook on 7th rank
-                    if (
-                        (Piece == PieceTypeC.ROOK || Piece == PieceTypeC.QUEEN)
-                        &&
-                        ((s >> 3) ^ (Us * 7)) == RankC.RANK_7
-                        &&
-                        (((pos.pieceList[Them][PieceTypeC.KING][0]) >> 3) ^ (Us * 7)) == RankC.RANK_8
-                    )
+                    if ((Piece == PieceTypeC.ROOK || Piece == PieceTypeC.QUEEN) && Utils.relative_rank_CS(Us, s) >= RankC.RANK_5)
                     {
-                        score += (Piece == PieceTypeC.ROOK ? RookOn7thBonus : QueenOn7thBonus);
-                    }
+                        // Major piece on 7th rank
+                        if (Utils.relative_rank_CS(Us, s) == RankC.RANK_7
+                            && Utils.relative_rank_CS(Us, pos.king_square(Them)) == RankC.RANK_8)
+                            score += (Piece == PieceTypeC.ROOK ? RookOn7thBonus : QueenOn7thBonus);
 
+                        // Major piece attacking pawns on the same rank
+                        Bitboard pawns = pos.pieces_PTC(PieceTypeC.PAWN, Them) & Utils.rank_bb_S(s);
+                        if (pawns != 0)
+                        {
+                            score += (Piece == PieceTypeC.ROOK ? RookOnPawnBonus : QueenOnPawnBonus) * Bitcount.popcount_1s_Max15(pawns);
+                        }
+                    }
 
                     // Special extra evaluation for bishops
                     if (pos.chess960 && (Piece == PieceTypeC.BISHOP))
@@ -711,17 +822,25 @@ namespace Portfish
                         // An important Chess960 pattern: A cornered bishop blocked by
                         // a friendly pawn diagonally in front of it is a very serious
                         // problem, especially when that pawn is also blocked.
-                        if (s == Utils.relative_square(Us, SquareC.SQ_A1) || s == Utils.relative_square(Us, SquareC.SQ_H1))
+                        if (s == Utils.relative_square(Us, SquareC.SQ_A1)
+                            || s == Utils.relative_square(Us, SquareC.SQ_H1))
                         {
-                            Square d = Utils.pawn_push(Us) + (Utils.file_of(s) == FileC.FILE_A ? SquareC.DELTA_E : SquareC.DELTA_W);
+                            var d = Utils.pawn_push(Us)
+                                    + (Utils.file_of(s) == FileC.FILE_A ? SquareC.DELTA_E : SquareC.DELTA_W);
                             if (pos.piece_on(s + d) == Utils.make_piece(Us, PieceTypeC.PAWN))
                             {
                                 if (!pos.is_empty(s + d + Utils.pawn_push(Us)))
+                                {
                                     score -= 2 * TrappedBishopA1H1Penalty;
+                                }
                                 else if (pos.piece_on(s + 2 * d) == Utils.make_piece(Us, PieceTypeC.PAWN))
+                                {
                                     score -= TrappedBishopA1H1Penalty;
+                                }
                                 else
+                                {
                                     score -= TrappedBishopA1H1Penalty / 2;
+                                }
                             }
                         }
                     }
@@ -732,20 +851,30 @@ namespace Portfish
                         // Open and half-open files
                         f = (s & 7);
 
-                        bool halfOpenUs = ((Us == ColorC.WHITE) ? (ei.pi.halfOpenFilesWHITE & (1 << f)) : (ei.pi.halfOpenFilesBLACK & (1 << f))) != 0;
+                        var halfOpenUs = ((Us == ColorC.WHITE)
+                                              ? (ei.pi.halfOpenFilesWHITE & (1 << f))
+                                              : (ei.pi.halfOpenFilesBLACK & (1 << f))) != 0;
 
                         if (halfOpenUs)
                         {
-                            if (((Them == ColorC.WHITE) ? (ei.pi.halfOpenFilesWHITE & (1 << f)) : (ei.pi.halfOpenFilesBLACK & (1 << f))) != 0)
+                            if (((Them == ColorC.WHITE)
+                                     ? (ei.pi.halfOpenFilesWHITE & (1 << f))
+                                     : (ei.pi.halfOpenFilesBLACK & (1 << f))) != 0)
+                            {
                                 score += RookOpenFileBonus;
+                            }
                             else
+                            {
                                 score += RookHalfOpenFileBonus;
+                            }
                         }
 
                         // Penalize rooks which are trapped inside a king. Penalize more if
                         // king has lost right to castle.
                         if (mob > 6 || halfOpenUs)
+                        {
                             continue;
+                        }
 
                         ksq = pos.pieceList[Us][PieceTypeC.KING][0];
 
@@ -756,9 +885,13 @@ namespace Portfish
                                 if (f > (ksq & 7))
                                 {
                                     // Is there a half-open file between the king and the edge of the board?
-                                    if (((Us == ColorC.WHITE) ? (ei.pi.halfOpenFilesWHITE & ~((1 << ((ksq & 7) + 1)) - 1)) : (ei.pi.halfOpenFilesBLACK & ~((1 << ((ksq & 7) + 1)) - 1))) == 0)
+                                    if (((Us == ColorC.WHITE)
+                                             ? (ei.pi.halfOpenFilesWHITE & ~((1 << ((ksq & 7) + 1)) - 1))
+                                             : (ei.pi.halfOpenFilesBLACK & ~((1 << ((ksq & 7) + 1)) - 1))) == 0)
                                     {
-                                        score -= ((((pos.st.castleRights & (CastleRightC.WHITE_ANY << (Us << 1))) != 0) ? (TrappedRookPenalty - mob * 16) / 2 : (TrappedRookPenalty - mob * 16)) << 16);
+                                        score -= ((((pos.st.castleRights & (CastleRightC.WHITE_ANY << (Us << 1))) != 0)
+                                                       ? (TrappedRookPenalty - mob * 16) / 2
+                                                       : (TrappedRookPenalty - mob * 16)) << 16);
                                     }
                                 }
                             }
@@ -767,9 +900,13 @@ namespace Portfish
                                 if (f < (ksq & 7))
                                 {
                                     // Is there a half-open file between the king and the edge of the board?
-                                    if (((Us == ColorC.WHITE) ? (ei.pi.halfOpenFilesWHITE & ((1 << (ksq & 7)) - 1)) : (ei.pi.halfOpenFilesBLACK & ((1 << (ksq & 7)) - 1))) == 0)
+                                    if (((Us == ColorC.WHITE)
+                                             ? (ei.pi.halfOpenFilesWHITE & ((1 << (ksq & 7)) - 1))
+                                             : (ei.pi.halfOpenFilesBLACK & ((1 << (ksq & 7)) - 1))) == 0)
                                     {
-                                        score -= ((((pos.st.castleRights & (CastleRightC.WHITE_ANY << (Us << 1))) != 0) ? (TrappedRookPenalty - mob * 16) / 2 : (TrappedRookPenalty - mob * 16)) << 16);
+                                        score -= ((((pos.st.castleRights & (CastleRightC.WHITE_ANY << (Us << 1))) != 0)
+                                                       ? (TrappedRookPenalty - mob * 16) / 2
+                                                       : (TrappedRookPenalty - mob * 16)) << 16);
                                     }
                                 }
                             }
@@ -796,36 +933,42 @@ namespace Portfish
         }
 
         // evaluate_king<>() assigns bonuses and penalties to a king of a given color
-        static Score evaluate_king(Color Us, bool Trace, Position pos, EvalInfo ei, ref Value marginsWHITE, ref Value marginsBLACK)
+        private static int evaluate_king(
+            int Us,
+            bool Trace,
+            Position pos,
+            EvalInfo ei,
+            ref Value marginsWHITE,
+            ref Value marginsBLACK)
         {
-            Color Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
+            var Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
 
-            Bitboard undefended, b, b1, b2, safe;
+            ulong undefended, b, b1, b2, safe;
             int attackUnits;
-            Score kingScore;
-            Square ksq = pos.pieceList[Us][PieceTypeC.KING][0];
+            int kingScore;
+            var ksq = pos.pieceList[Us][PieceTypeC.KING][0];
 
             // King shelter and enemy pawns storm
-            Score score = ei.pi.king_safety(Us, pos, ksq);
+            var score = ei.pi.king_safety(Us, pos, ksq);
 
             // King safety. This is quite complicated, and is almost certainly far
             // from optimally tuned.
-            if (ei.kingAttackersCount[Them] >= 2
-                && (ei.kingAdjacentZoneAttacksCount[Them] != 0))
+            if (ei.kingAttackersCount[Them] >= 2 && (ei.kingAdjacentZoneAttacksCount[Them] != 0))
             {
                 // Find the attacked squares around the king which has no defenders
                 // apart from the king itself
                 undefended = ei.attackedBy[Them][0] & ei.attackedBy[Us][PieceTypeC.KING];
-                undefended &= ~(ei.attackedBy[Us][PieceTypeC.PAWN] | ei.attackedBy[Us][PieceTypeC.KNIGHT]
-                                | ei.attackedBy[Us][PieceTypeC.BISHOP] | ei.attackedBy[Us][PieceTypeC.ROOK]
-                                | ei.attackedBy[Us][PieceTypeC.QUEEN]);
+                undefended &=
+                    ~(ei.attackedBy[Us][PieceTypeC.PAWN] | ei.attackedBy[Us][PieceTypeC.KNIGHT]
+                      | ei.attackedBy[Us][PieceTypeC.BISHOP] | ei.attackedBy[Us][PieceTypeC.ROOK]
+                      | ei.attackedBy[Us][PieceTypeC.QUEEN]);
 
 #if X64
-                // Initialize the 'attackUnits' variable, which is used later on as an
-                // index to the KingDangerTable[] array. The initial value is based on
-                // the number and types of the enemy's attacking pieces, the number of
-                // attacked and undefended squares around our king, the square of the
-                // king, and the quality of the pawn shelter.
+    // Initialize the 'attackUnits' variable, which is used later on as an
+    // index to the KingDangerTable[] array. The initial value is based on
+    // the number and types of the enemy's attacking pieces, the number of
+    // attacked and undefended squares around our king, the square of the
+    // king, and the quality of the pawn shelter.
                 b = undefended - ((undefended >> 1) & 0x5555555555555555UL);
                 b = ((b >> 2) & 0x3333333333333333UL) + (b & 0x3333333333333333UL);
                 attackUnits = Math.Min(25, (ei.kingAttackersCount[Them] * ei.kingAttackersWeight[Them]) / 2)
@@ -921,9 +1064,8 @@ namespace Portfish
                 // attacked and undefended squares around our king, the square of the
                 // king, and the quality of the pawn shelter.
                 attackUnits = Math.Min(25, (ei.kingAttackersCount[Them] * ei.kingAttackersWeight[Them]) / 2)
-                             + 3 * (ei.kingAdjacentZoneAttacksCount[Them] + Bitcount.popcount_1s_Max15(undefended))
-                             + InitKingDanger[(ksq ^ (Us * 56))]
-                             - ((((score) + 32768) & ~0xffff) / 0x10000) / 32;
+                              + 3 * (ei.kingAdjacentZoneAttacksCount[Them] + Bitcount.popcount_1s_Max15(undefended))
+                              + InitKingDanger[(ksq ^ (Us * 56))] - ((((score) + 32768) & ~0xffff) / 0x10000) / 32;
 
                 // Analyse enemy's safe queen contact checks. First find undefended
                 // squares around the king attacked by enemy queen...
@@ -935,9 +1077,8 @@ namespace Portfish
                           | ei.attackedBy[Them][PieceTypeC.BISHOP] | ei.attackedBy[Them][PieceTypeC.ROOK]);
                     if (b != 0)
                     {
-                        attackUnits += QueenContactCheckBonus
-                                      * Bitcount.popcount_1s_Max15(b)
-                                      * (Them == pos.sideToMove ? 2 : 1);
+                        attackUnits += QueenContactCheckBonus * Bitcount.popcount_1s_Max15(b)
+                                       * (Them == pos.sideToMove ? 2 : 1);
                     }
                 }
 
@@ -955,9 +1096,8 @@ namespace Portfish
                           | ei.attackedBy[Them][PieceTypeC.BISHOP] | ei.attackedBy[Them][PieceTypeC.QUEEN]);
                     if (b != 0)
                     {
-                        attackUnits += RookContactCheckBonus
-                                      * Bitcount.popcount_1s_Max15(b)
-                                      * (Them == pos.sideToMove ? 2 : 1);
+                        attackUnits += RookContactCheckBonus * Bitcount.popcount_1s_Max15(b)
+                                       * (Them == pos.sideToMove ? 2 : 1);
                     }
                 }
 
@@ -1004,7 +1144,7 @@ namespace Portfish
                 // value that will be used for pruning because this value can sometimes
                 // be very big, and so capturing a single attacking piece can therefore
                 // result in a score change far bigger than the value of the captured piece.
-                kingScore = KingDangerTable[Us == RootColor ? 1 : 0][attackUnits];
+                kingScore = KingDangerTable[Us == Search.RootColor ? 1 : 0][attackUnits];
                 score -= kingScore;
                 if (Us == ColorC.WHITE)
                 {
@@ -1017,45 +1157,49 @@ namespace Portfish
             }
 
             if (Trace)
+            {
                 TracedScores[Us][PieceTypeC.KING] = score;
+            }
 
             return score;
         }
 
         // evaluate_passed_pawns<>() evaluates the passed pawns of the given color
-        static Score evaluate_passed_pawns(Color Us, Position pos, EvalInfo ei)
+        private static int evaluate_passed_pawns(int Us, Position pos, EvalInfo ei)
         {
-            Color Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
+            var Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
 
-            Bitboard b, squaresToQueen, defendedSquares, unsafeSquares, supportingPawns;
-            Score score = ScoreC.SCORE_ZERO;
+            ulong b, squaresToQueen, defendedSquares, unsafeSquares, supportingPawns;
+            var score = ScoreC.SCORE_ZERO;
 
             b = (Us == ColorC.WHITE) ? ei.pi.passedPawnsWHITE : ei.pi.passedPawnsBLACK;
 
             if (b == 0)
+            {
                 return ScoreC.SCORE_ZERO;
+            }
 
             do
             {
 #if X64
                 Bitboard bb = b;
                 b &= (b - 1);
-                Square s = (Utils.BSFTable[((bb & (0xffffffffffffffff - bb + 1)) * 0x218A392CD3D5DBFUL) >> 58]);
+                Square s = (Utils.BSFTable[((bb & (0xffffffffffffffff - bb + 1)) * DeBruijn_64) >> 58]);
 #else
-                Square s = Utils.pop_1st_bit(ref b);
+                var s = Utils.pop_lsb(ref b);
 #endif
                 Debug.Assert(pos.pawn_is_passed(Us, s));
 
-                int r = ((s >> 3) ^ (Us * 7)) - RankC.RANK_2;
-                int rr = r * (r - 1);
+                var r = ((s >> 3) ^ (Us * 7)) - RankC.RANK_2;
+                var rr = r * (r - 1);
 
                 // Base bonus based on rank
-                Value mbonus = (20 * rr);
-                Value ebonus = (10 * (rr + r + 1));
+                var mbonus = (20 * rr);
+                var ebonus = (10 * (rr + r + 1));
 
                 if (rr != 0)
                 {
-                    Square blockSq = s + (Us == ColorC.WHITE ? SquareC.DELTA_N : SquareC.DELTA_S);
+                    var blockSq = s + (Us == ColorC.WHITE ? SquareC.DELTA_N : SquareC.DELTA_S);
 
                     // Adjust bonus based on kings proximity
                     ebonus += (Utils.SquareDistance[pos.pieceList[Them][PieceTypeC.KING][0]][blockSq] * 5 * rr);
@@ -1064,7 +1208,9 @@ namespace Portfish
                     // If blockSq is not the queening square then consider also a second push
                     if ((blockSq >> 3) != (Us == ColorC.WHITE ? RankC.RANK_8 : RankC.RANK_1))
                     {
-                        ebonus -= (Utils.SquareDistance[pos.pieceList[Us][PieceTypeC.KING][0]][blockSq + (Us == ColorC.WHITE ? SquareC.DELTA_N : SquareC.DELTA_S)] * rr);
+                        ebonus -=
+                            (Utils.SquareDistance[pos.pieceList[Us][PieceTypeC.KING][0]][
+                                blockSq + (Us == ColorC.WHITE ? SquareC.DELTA_N : SquareC.DELTA_S)] * rr);
                     }
 
                     // If the pawn is free to advance, increase bonus
@@ -1076,11 +1222,12 @@ namespace Portfish
                         // If there is an enemy rook or queen attacking the pawn from behind,
                         // add all X-ray attacks by the rook or queen. Otherwise consider only
                         // the squares in the pawn's path attacked or occupied by the enemy.
-                        if (
-                            ((Utils.ForwardBB[Them][s] & ((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN]) & pos.byColorBB[Them])) != 0)
-                            &&
-                            ((Utils.ForwardBB[Them][s] & ((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN]) & pos.byColorBB[Them]) & pos.attacks_from_ROOK(s)) != 0)
-                            )
+                        if (((Utils.ForwardBB[Them][s]
+                              & ((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN]) & pos.byColorBB[Them]))
+                             != 0)
+                            && ((Utils.ForwardBB[Them][s]
+                                 & ((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN])
+                                    & pos.byColorBB[Them]) & pos.attacks_from_ROOK(s)) != 0))
                         {
                             unsafeSquares = squaresToQueen;
                         }
@@ -1092,13 +1239,17 @@ namespace Portfish
                         // If there aren't enemy attacks or pieces along the path to queen give
                         // huge bonus. Even bigger if we protect the pawn's path.
                         if (unsafeSquares == 0)
+                        {
                             ebonus += (rr * (squaresToQueen == defendedSquares ? 17 : 15));
+                        }
                         else
+                        {
                             // OK, there are enemy attacks or pieces (but not pawns). Are those
                             // squares which are attacked by the enemy also attacked by us ?
                             // If yes, big bonus (but smaller than when there are no enemy attacks),
                             // if no, somewhat smaller bonus.
                             ebonus += (rr * ((unsafeSquares & defendedSquares) == unsafeSquares ? 13 : 8));
+                        }
                     }
                 } // rr != 0
 
@@ -1106,9 +1257,14 @@ namespace Portfish
                 // on the same rank and a bit smaller if it's on the previous rank.
                 supportingPawns = (pos.byTypeBB[PieceTypeC.PAWN] & pos.byColorBB[Us]) & Utils.AdjacentFilesBB[s & 7];
                 if ((supportingPawns & Utils.RankBB[s >> 3]) != 0)
+                {
                     ebonus += (r * 20);
-                else if ((supportingPawns & Utils.RankBB[(s - (Us == ColorC.WHITE ? SquareC.DELTA_N : SquareC.DELTA_S)) >> 3]) != 0)
+                }
+                else if ((supportingPawns
+                          & Utils.RankBB[(s - (Us == ColorC.WHITE ? SquareC.DELTA_N : SquareC.DELTA_S)) >> 3]) != 0)
+                {
                     ebonus += (r * 12);
+                }
 
                 // Rook pawns are a special case: They are sometimes worse, and
                 // sometimes better than other passed pawns. It is difficult to find
@@ -1119,13 +1275,18 @@ namespace Portfish
                 if ((s & 7) == FileC.FILE_A || (s & 7) == FileC.FILE_H)
                 {
                     if ((Them == 0 ? pos.st.npMaterialWHITE : pos.st.npMaterialBLACK) <= Constants.KnightValueMidgame)
+                    {
                         ebonus += ebonus / 4;
-                    else if (((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN]) & pos.byColorBB[Them]) != 0)
+                    }
+                    else if (((pos.byTypeBB[PieceTypeC.ROOK] | pos.byTypeBB[PieceTypeC.QUEEN]) & pos.byColorBB[Them])
+                             != 0)
+                    {
                         ebonus -= ebonus / 4;
+                    }
                 }
                 score += ((mbonus << 16) + ebonus);
-
-            } while (b != 0);
+            }
+            while (b != 0);
 
             // Add the scores to the middle game and endgame eval
             return Utils.apply_weight(score, Weights[EvalWeightC.PassedPawns]);
@@ -1133,11 +1294,11 @@ namespace Portfish
 
         // evaluate_unstoppable_pawns() evaluates the unstoppable passed pawns for both sides, this is quite
         // conservative and returns a winning score only when we are very sure that the pawn is winning.
-        static Score evaluate_unstoppable_pawns(Position pos, EvalInfo ei)
+        private static int evaluate_unstoppable_pawns(Position pos, EvalInfo ei)
         {
-            Bitboard b, b2, blockers, supporters, queeningPath, candidates;
-            Square s, blockSq, queeningSquare;
-            Color c, winnerSide, loserSide;
+            ulong b, b2, blockers, supporters, queeningPath, candidates;
+            int s, blockSq, queeningSquare;
+            int c, winnerSide, loserSide;
             bool pathDefended, opposed;
             int pliesToGo = 0, movesToGo, oppMovesToGo = 0, sacptg, blockersCount, minKingDist, kingptg, d;
             int pliesToQueenWHITE = 256, pliesToQueenBLACK = 256, pliesToQueenWinner = 256;
@@ -1148,23 +1309,29 @@ namespace Portfish
             {
                 // Skip if other side has non-pawn pieces
                 if (pos.non_pawn_material(Utils.flip_C(c)) != 0)
+                {
                     continue;
+                }
 
                 b = ei.pi.passed_pawns(c);
 
                 while (b != 0)
                 {
-                    s = Utils.pop_1st_bit(ref b);
+                    s = Utils.pop_lsb(ref b);
                     queeningSquare = Utils.relative_square(c, Utils.make_square(Utils.file_of(s), RankC.RANK_8));
                     queeningPath = Utils.forward_bb(c, s);
 
                     // Compute plies to queening and check direct advancement
-                    movesToGo = Utils.rank_distance(s, queeningSquare) - (Utils.relative_rank_CS(c, s) == RankC.RANK_2 ? 1 : 0);
-                    oppMovesToGo = Utils.square_distance(pos.king_square(Utils.flip_C(c)), queeningSquare) - ((c != pos.sideToMove) ? 1 : 0);
+                    movesToGo = Utils.rank_distance(s, queeningSquare)
+                                - (Utils.relative_rank_CS(c, s) == RankC.RANK_2 ? 1 : 0);
+                    oppMovesToGo = Utils.square_distance(pos.king_square(Utils.flip_C(c)), queeningSquare)
+                                   - ((c != pos.sideToMove) ? 1 : 0);
                     pathDefended = ((ei.attackedBy[c][0] & queeningPath) == queeningPath);
 
                     if (movesToGo >= oppMovesToGo && !pathDefended)
+                    {
                         continue;
+                    }
 
                     // Opponent king cannot block because path is defended and position
                     // is not in check. So only friendly pieces can be blockers.
@@ -1175,7 +1342,9 @@ namespace Portfish
                     movesToGo += Bitcount.popcount_1s_Max15(queeningPath & pos.pieces_C(c));
 
                     if (movesToGo >= oppMovesToGo && !pathDefended)
+                    {
                         continue;
+                    }
 
                     pliesToGo = 2 * movesToGo - ((c == pos.sideToMove) ? 1 : 0);
 
@@ -1193,7 +1362,9 @@ namespace Portfish
             // Step 2. If either side cannot promote at least three plies before the other side then situation
             // becomes too complex and we give up. Otherwise we determine the possibly "winning side"
             if (Math.Abs(pliesToQueenWHITE - pliesToQueenBLACK) < 3)
+            {
                 return ScoreC.SCORE_ZERO;
+            }
 
             winnerSide = (pliesToQueenWHITE < pliesToQueenBLACK ? ColorC.WHITE : ColorC.BLACK);
             pliesToQueenWinner = (winnerSide == ColorC.WHITE) ? pliesToQueenWHITE : pliesToQueenBLACK;
@@ -1204,19 +1375,17 @@ namespace Portfish
 
             while (b != 0)
             {
-                s = Utils.pop_1st_bit(ref b);
+                s = Utils.pop_lsb(ref b);
 
                 // Compute plies from queening
                 queeningSquare = Utils.relative_square(loserSide, Utils.make_square(Utils.file_of(s), RankC.RANK_8));
-                movesToGo = Utils.rank_distance(s, queeningSquare) - ((Utils.relative_rank_CS(loserSide, s) == RankC.RANK_2) ? 1 : 0);
+                movesToGo = Utils.rank_distance(s, queeningSquare)
+                            - ((Utils.relative_rank_CS(loserSide, s) == RankC.RANK_2) ? 1 : 0);
                 pliesToGo = 2 * movesToGo - ((loserSide == pos.sideToMove) ? 1 : 0);
 
                 // Check if (without even considering any obstacles) we're too far away or doubled
-                if (
-                    (pliesToQueenWinner + 3 <= pliesToGo)
-                    ||
-                    ((Utils.forward_bb(loserSide, s) & pos.pieces_PTC(PieceTypeC.PAWN, loserSide)) != 0)
-                    )
+                if ((pliesToQueenWinner + 3 <= pliesToGo)
+                    || ((Utils.forward_bb(loserSide, s) & pos.pieces_PTC(PieceTypeC.PAWN, loserSide)) != 0))
                 {
                     Utils.xor_bit(ref candidates, s);
                 }
@@ -1224,20 +1393,23 @@ namespace Portfish
 
             // If any candidate is already a passed pawn it _may_ promote in time. We give up.
             if ((candidates & ei.pi.passed_pawns(loserSide)) != 0)
+            {
                 return ScoreC.SCORE_ZERO;
+            }
 
             // Step 4. Check new passed pawn creation through king capturing and pawn sacrifices
             b = candidates;
 
             while (b != 0)
             {
-                s = Utils.pop_1st_bit(ref b);
+                s = Utils.pop_lsb(ref b);
                 sacptg = blockersCount = 0;
                 minKingDist = kingptg = 256;
 
                 // Compute plies from queening
                 queeningSquare = Utils.relative_square(loserSide, Utils.make_square(Utils.file_of(s), RankC.RANK_8));
-                movesToGo = Utils.rank_distance(s, queeningSquare) - ((Utils.relative_rank_CS(loserSide, s) == RankC.RANK_2) ? 1 : 0);
+                movesToGo = Utils.rank_distance(s, queeningSquare)
+                            - ((Utils.relative_rank_CS(loserSide, s) == RankC.RANK_2) ? 1 : 0);
                 pliesToGo = 2 * movesToGo - ((loserSide == pos.sideToMove) ? 1 : 0);
 
                 // Generate list of blocking pawns and supporters
@@ -1250,7 +1422,7 @@ namespace Portfish
                 // How many plies does it take to remove all the blocking pawns?
                 while (blockers != 0)
                 {
-                    blockSq = Utils.pop_1st_bit(ref blockers);
+                    blockSq = Utils.pop_lsb(ref blockers);
                     movesToGo = 256;
 
                     // Check pawns that can give support to overcome obstacle, for instance
@@ -1261,7 +1433,7 @@ namespace Portfish
 
                         while (b2 != 0) // This while-loop could be replaced with LSB/MSB (depending on color)
                         {
-                            d = Utils.square_distance(blockSq, Utils.pop_1st_bit(ref b2)) - 2;
+                            d = Utils.square_distance(blockSq, Utils.pop_lsb(ref b2)) - 2;
                             movesToGo = Math.Min(movesToGo, d);
                         }
                     }
@@ -1271,14 +1443,16 @@ namespace Portfish
 
                     while (b2 != 0) // This while-loop could be replaced with LSB/MSB (depending on color)
                     {
-                        d = Utils.square_distance(blockSq, Utils.pop_1st_bit(ref b2)) - 2;
+                        d = Utils.square_distance(blockSq, Utils.pop_lsb(ref b2)) - 2;
                         movesToGo = Math.Min(movesToGo, d);
                     }
 
                     // If obstacle can be destroyed with an immediate pawn exchange / sacrifice,
                     // it's not a real obstacle and we have nothing to add to pliesToGo.
                     if (movesToGo <= 0)
+                    {
                         continue;
+                    }
 
                     // Plies needed to sacrifice against all the blocking pawns
                     sacptg += movesToGo * 2;
@@ -1292,15 +1466,19 @@ namespace Portfish
 
                 // Check if pawn sacrifice plan _may_ save the day
                 if (pliesToQueenWinner + 3 > pliesToGo + sacptg)
+                {
                     return ScoreC.SCORE_ZERO;
+                }
 
                 // Check if king capture plan _may_ save the day (contains some false positives)
                 if (pliesToQueenWinner + 3 > pliesToGo + kingptg)
+                {
                     return ScoreC.SCORE_ZERO;
+                }
             }
 
             // Winning pawn is unstoppable and will promote as first, return big score
-            Score score = Utils.make_score(0, (Value)0x500 - 0x20 * pliesToQueenWinner);
+            var score = Utils.make_score(0, 0x500 - 0x20 * pliesToQueenWinner);
             return winnerSide == ColorC.WHITE ? score : -score;
         }
 
@@ -1310,18 +1488,16 @@ namespace Portfish
         // squares one, two or three squares behind a friendly pawn are counted
         // twice. Finally, the space bonus is scaled by a weight taken from the
         // material hash table. The aim is to improve play on game opening.
-        static int evaluate_space(Color Us, Position pos, EvalInfo ei)
+        private static int evaluate_space(int Us, Position pos, EvalInfo ei)
         {
-            Color Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
+            var Them = (Us == ColorC.WHITE ? ColorC.BLACK : ColorC.WHITE);
 
             // Find the safe squares for our pieces inside the area defined by
             // SpaceMask[]. A square is unsafe if it is attacked by an enemy
             // pawn, or if it is undefended and attacked by an enemy piece.
-            Bitboard behind = pos.byTypeBB[PieceTypeC.PAWN] & pos.byColorBB[Us];
-            Bitboard safe = SpaceMask[Us]
-                           & ~behind
-                           & ~ei.attackedBy[Them][PieceTypeC.PAWN]
-                           & (ei.attackedBy[Us][0] | ~ei.attackedBy[Them][0]);
+            var behind = pos.byTypeBB[PieceTypeC.PAWN] & pos.byColorBB[Us];
+            var safe = SpaceMask[Us] & ~behind & ~ei.attackedBy[Them][PieceTypeC.PAWN]
+                       & (ei.attackedBy[Us][0] | ~ei.attackedBy[Them][0]);
 
             // Find all squares which are at most three squares behind some friendly pawn
             behind |= (Us == ColorC.WHITE ? behind >> 8 : behind << 8);
@@ -1335,11 +1511,12 @@ namespace Portfish
 #if AGGR_INLINE
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #endif
-        static Score weight_option(string mgOpt, string egOpt, Score internalWeight)
+
+        private static int weight_option(string mgOpt, string egOpt, int internalWeight)
         {
             // Scale option value from 100 to 256
-            int mg = int.Parse(OptionMap.Instance[mgOpt].v) * 256 / 100;
-            int eg = int.Parse(OptionMap.Instance[egOpt].v) * 256 / 100;
+            var mg = int.Parse(OptionMap.Instance[mgOpt].v) * 256 / 100;
+            var eg = int.Parse(OptionMap.Instance[egOpt].v) * 256 / 100;
 
             return Utils.apply_weight(Utils.make_score(mg, eg), internalWeight);
         }
@@ -1348,49 +1525,51 @@ namespace Portfish
         // based on game phase. It also scales the return value by a ScaleFactor array.
 
         // ALL CALLS INLINED
-//#if AGGR_INLINE
-//        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-//#endif
-//        static Value interpolate(Score v, Phase ph, ScaleFactor sf)
-//        {
-//            Debug.Assert(Utils.mg_value(v) > -ValueC.VALUE_INFINITE && Utils.mg_value(v) < ValueC.VALUE_INFINITE);
-//            Debug.Assert(Utils.eg_value(v) > -ValueC.VALUE_INFINITE && Utils.eg_value(v) < ValueC.VALUE_INFINITE);
-//            Debug.Assert(ph >= PhaseC.PHASE_ENDGAME && ph <= PhaseC.PHASE_MIDGAME);
+#if AGGR_INLINE
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
+        static Value interpolate(Score v, Phase ph, ScaleFactor sf)
+        {
+            Debug.Assert(Utils.mg_value(v) > -ValueC.VALUE_INFINITE && Utils.mg_value(v) < ValueC.VALUE_INFINITE);
+            Debug.Assert(Utils.eg_value(v) > -ValueC.VALUE_INFINITE && Utils.eg_value(v) < ValueC.VALUE_INFINITE);
+            Debug.Assert(ph >= PhaseC.PHASE_ENDGAME && ph <= PhaseC.PHASE_MIDGAME);
 
-//            int ev = (Utils.eg_value(v) * (int)(sf)) / ScaleFactorC.SCALE_FACTOR_NORMAL;
-//            int result = (Utils.mg_value(v) * (int)(ph) + ev * (int)(128 - ph)) / 128;
-//            return ((result + GrainSize / 2) & ~(GrainSize - 1));
-//        }
+            int ev = (Utils.eg_value(v) * (int)(sf)) / ScaleFactorC.SCALE_FACTOR_NORMAL;
+            int result = (Utils.mg_value(v) * (int)(ph) + ev * (int)(128 - ph)) / 128;
+            return ((result + GrainSize / 2) & ~(GrainSize - 1));
+        }
 
         // A couple of little helpers used by tracing code, to_cp() converts a value to
         // a double in centipawns scale, trace_add() stores white and black scores.
-        static double to_cp(Value v) { return (double)(v) / (double)(Constants.PawnValueMidgame); }
+        private static double to_cp(int v)
+        {
+            return v / (double)(Constants.PawnValueMidgame);
+        }
 
-        static void trace_add(int idx, Score wScore)
+        private static void trace_add(int idx, int wScore)
         {
             TracedScores[ColorC.WHITE][idx] = wScore;
             TracedScores[ColorC.BLACK][idx] = ScoreC.SCORE_ZERO;
         }
 
-        static void trace_add(int idx, Score wScore, Score bScore)
+        private static void trace_add(int idx, int wScore, int bScore)
         {
-
             TracedScores[ColorC.WHITE][idx] = wScore;
             TracedScores[ColorC.BLACK][idx] = bScore;
         }
 
         // trace_row() is an helper function used by tracing code to register the
         // values of a single evaluation term.
-        static string FormatDouble(double d, int? width, bool useSign)
+        private static string FormatDouble(double d, int? width, bool useSign)
         {
-            string baseString = string.Empty;
+            var baseString = string.Empty;
             if (useSign)
             {
-                baseString = ((d >= 0 ? "+" : "") + String.Format("{0:0.00}", d));
+                baseString = ((d >= 0 ? "+" : "") + string.Format("{0:0.00}", d));
             }
             else
             {
-                baseString = String.Format("{0:0.00}", d);
+                baseString = string.Format("{0:0.00}", d);
             }
             if (width.HasValue)
             {
@@ -1399,10 +1578,10 @@ namespace Portfish
             return baseString;
         }
 
-        static void trace_row(string name, int idx)
+        private static void trace_row(string name, int idx)
         {
-            Score wScore = TracedScores[ColorC.WHITE][idx];
-            Score bScore = TracedScores[ColorC.BLACK][idx];
+            var wScore = TracedScores[ColorC.WHITE][idx];
+            var bScore = TracedScores[ColorC.BLACK][idx];
 
             switch (idx)
             {

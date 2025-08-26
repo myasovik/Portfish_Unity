@@ -1,18 +1,18 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
+﻿using UnityEngine;
 
 namespace Portfish
 {
     public interface IPlug
     {
         void Write(string message);
+
         string ReadLine();
     }
 
     public static class Plug
     {
-        internal static IPlug Interface = null;
+        private static IPlug Interface;
+
         internal static bool IsWarmup = false;
 
         public static void Init(IPlug iFace)
@@ -22,7 +22,10 @@ namespace Portfish
 
         public static void Write(string message)
         {
-            if (!Plug.IsWarmup) Interface.Write(message);
+            if (!IsWarmup)
+            {
+                Interface.Write(message);
+            }
         }
 
         public static string ReadLine()
@@ -30,4 +33,5 @@ namespace Portfish
             return Interface.ReadLine();
         }
     }
+
 }

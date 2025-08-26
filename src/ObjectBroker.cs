@@ -1,11 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-
-using System.Text;
-using System.Threading;
-
-namespace Portfish
+﻿namespace Portfish
 {
+    using System;
+    using System.Text;
+
     internal static class BrokerManager
     {
         internal static void Warmup()
@@ -28,23 +25,105 @@ namespace Portfish
             int i, brokerSize;
 
             // Reusing brokers
-            brokerSize = 40; for (i = 0; i < brokerSize; i++) { CheckInfoBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { CheckInfoBroker.Free(); }
-            brokerSize = 4; for (i = 0; i < brokerSize; i++) { EvalInfoBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { EvalInfoBroker.Free(); }
-            brokerSize = 4; for (i = 0; i < brokerSize; i++) { SwapListBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { SwapListBroker.Free(); }
-            brokerSize = 36; for (i = 0; i < brokerSize; i++) { MovesSearchedBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { MovesSearchedBroker.Free(); }
-            brokerSize = 8; for (i = 0; i < brokerSize; i++) { PositionBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { PositionBroker.Free(); }
-            brokerSize = 4; for (i = 0; i < brokerSize; i++) { StateInfoArrayBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { StateInfoArrayBroker.Free(); }
-            brokerSize = 4; for (i = 0; i < brokerSize; i++) { MListBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { MListBroker.Free(); }
-            brokerSize = 36; for (i = 0; i < brokerSize; i++) { StateInfoBroker.GetObject(); } for (i = 0; i < brokerSize; i++) { StateInfoBroker.Free(); }
+            brokerSize = 40;
+            for (i = 0; i < brokerSize; i++)
+            {
+                CheckInfoBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                CheckInfoBroker.Free();
+            }
+            brokerSize = 4;
+            for (i = 0; i < brokerSize; i++)
+            {
+                EvalInfoBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                EvalInfoBroker.Free();
+            }
+            brokerSize = 4;
+            for (i = 0; i < brokerSize; i++)
+            {
+                SwapListBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                SwapListBroker.Free();
+            }
+            brokerSize = 36;
+            for (i = 0; i < brokerSize; i++)
+            {
+                MovesSearchedBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                MovesSearchedBroker.Free();
+            }
+            brokerSize = 8;
+            for (i = 0; i < brokerSize; i++)
+            {
+                PositionBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                PositionBroker.Free();
+            }
+            brokerSize = 4;
+            for (i = 0; i < brokerSize; i++)
+            {
+                StateInfoArrayBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                StateInfoArrayBroker.Free();
+            }
+            brokerSize = 4;
+            for (i = 0; i < brokerSize; i++)
+            {
+                MListBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                MListBroker.Free();
+            }
+            brokerSize = 36;
+            for (i = 0; i < brokerSize; i++)
+            {
+                StateInfoBroker.GetObject();
+            }
+            for (i = 0; i < brokerSize; i++)
+            {
+                StateInfoBroker.Free();
+            }
 
             // Recycling brokers
-            brokerSize = 8; LoopStack[] arrLoopStack = new LoopStack[brokerSize]; for (i = 0; i < brokerSize; i++) { arrLoopStack[i] = LoopStackBroker.GetObject(); } for (i = brokerSize - 1; i >= 0; i--) { LoopStackBroker.Free(arrLoopStack[i]); }
-            brokerSize = 40; MovePicker[] arrMovePicker = new MovePicker[brokerSize]; for (i = 0; i < brokerSize; i++) { arrMovePicker[i] = MovePickerBroker.GetObject(); } for (i = brokerSize - 1; i >= 0; i--) { MovePickerBroker.Free(arrMovePicker[i]); }
+            brokerSize = 8;
+            var arrLoopStack = new LoopStack[brokerSize];
+            for (i = 0; i < brokerSize; i++)
+            {
+                arrLoopStack[i] = LoopStackBroker.GetObject();
+            }
+            for (i = brokerSize - 1; i >= 0; i--)
+            {
+                LoopStackBroker.Free(arrLoopStack[i]);
+            }
+            brokerSize = 40;
+            var arrMovePicker = new MovePicker[brokerSize];
+            for (i = 0; i < brokerSize; i++)
+            {
+                arrMovePicker[i] = MovePickerBroker.GetObject();
+            }
+            for (i = brokerSize - 1; i >= 0; i--)
+            {
+                MovePickerBroker.Free(arrMovePicker[i]);
+            }
         }
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
+            var sb = new StringBuilder();
 
             sb.Append(CheckInfoBroker.Report());
             sb.Append(EvalInfoBroker.Report());
@@ -66,12 +145,13 @@ namespace Portfish
 
     internal static class CheckInfoBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly CheckInfo[][] _pool = new CheckInfo[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new CheckInfo[0];
             }
@@ -82,14 +162,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                CheckInfo[] temp = new CheckInfo[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new CheckInfo[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new CheckInfo();
                 }
@@ -109,24 +189,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("CheckInfoBroker: {0}{1}\r\n", entryCount, entryCount>0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "CheckInfoBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class EvalInfoBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly EvalInfo[][] _pool = new EvalInfo[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new EvalInfo[0];
             }
@@ -137,14 +225,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                EvalInfo[] temp = new EvalInfo[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new EvalInfo[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new EvalInfo();
                 }
@@ -164,24 +252,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("EvalInfoBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "EvalInfoBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class SwapListBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly SwapList[][] _pool = new SwapList[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new SwapList[0];
             }
@@ -192,14 +288,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                SwapList[] temp = new SwapList[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new SwapList[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new SwapList();
                 }
@@ -219,24 +315,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("SwapListBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "SwapListBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class MovesSearchedBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly MovesSearched[][] _pool = new MovesSearched[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new MovesSearched[0];
             }
@@ -247,14 +351,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                MovesSearched[] temp = new MovesSearched[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new MovesSearched[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new MovesSearched();
                 }
@@ -274,24 +378,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("MovesSearchedBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "MovesSearchedBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class StateInfoArrayBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly StateInfoArray[][] _pool = new StateInfoArray[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new StateInfoArray[0];
             }
@@ -302,14 +414,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                StateInfoArray[] temp = new StateInfoArray[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new StateInfoArray[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new StateInfoArray();
                 }
@@ -329,24 +441,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("StateInfoArrayBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "StateInfoArrayBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class PositionBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly Position[][] _pool = new Position[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new Position[0];
             }
@@ -357,14 +477,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                Position[] temp = new Position[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new Position[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new Position();
                 }
@@ -384,24 +504,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("PositionBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "PositionBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class MListBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly MList[][] _pool = new MList[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new MList[0];
             }
@@ -412,14 +540,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                MList[] temp = new MList[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new MList[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new MList();
                 }
@@ -439,24 +567,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("MListBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "MListBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class StateInfoBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly StateInfo[][] _pool = new StateInfo[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new StateInfo[0];
             }
@@ -467,14 +603,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                StateInfo[] temp = new StateInfo[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new StateInfo[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new StateInfo();
                 }
@@ -494,13 +630,20 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("StateInfoBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "StateInfoBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
@@ -510,12 +653,13 @@ namespace Portfish
 
     internal static class MovePickerBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly MovePicker[][] _pool = new MovePicker[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new MovePicker[0];
             }
@@ -526,14 +670,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                MovePicker[] temp = new MovePicker[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new MovePicker[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new MovePicker();
                 }
@@ -554,24 +698,32 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("MovePickerBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "MovePickerBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
     internal static class LoopStackBroker
     {
-        internal static readonly UInt32[] _cnt = new UInt32[Constants.BROKER_SLOTS];
+        internal static readonly uint[] _cnt = new uint[Constants.BROKER_SLOTS];
+
         internal static readonly LoopStack[][] _pool = new LoopStack[Constants.BROKER_SLOTS][];
 
         internal static void init()
         {
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
                 _pool[i] = new LoopStack[0];
             }
@@ -582,14 +734,14 @@ namespace Portfish
 #if WINDOWS_RT
             int slotID = Environment.CurrentManagedThreadId & Constants.BROKER_SLOT_MASK;
 #else
-            int slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
+            var slotID = System.Threading.Thread.CurrentThread.ManagedThreadId & Constants.BROKER_SLOT_MASK;
 #endif
             if (_cnt[slotID] == _pool[slotID].Length)
             {
-                int poolLength = _pool[slotID].Length;
-                LoopStack[] temp = new LoopStack[poolLength + Constants.BrokerCapacity];
+                var poolLength = _pool[slotID].Length;
+                var temp = new LoopStack[poolLength + Constants.BrokerCapacity];
                 Array.Copy(_pool[slotID], temp, poolLength);
-                for (int i = 0; i < Constants.BrokerCapacity; i++)
+                for (var i = 0; i < Constants.BrokerCapacity; i++)
                 {
                     temp[poolLength + i] = new LoopStack();
                 }
@@ -610,13 +762,20 @@ namespace Portfish
 
         internal static string Report()
         {
-            StringBuilder sb = new StringBuilder();
-            int entryCount = 0;
-            for (int i = 0; i < Constants.BROKER_SLOTS; i++)
+            var sb = new StringBuilder();
+            var entryCount = 0;
+            for (var i = 0; i < Constants.BROKER_SLOTS; i++)
             {
-                if (_pool[i].Length > 0) { entryCount += _pool[i].Length; sb.Append("/").Append(_pool[i].Length); }
+                if (_pool[i].Length > 0)
+                {
+                    entryCount += _pool[i].Length;
+                    sb.Append("/").Append(_pool[i].Length);
+                }
             }
-            return string.Format("LoopStackBroker: {0}{1}\r\n", entryCount, entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
+            return string.Format(
+                "LoopStackBroker: {0}{1}\r\n",
+                entryCount,
+                entryCount > 0 ? string.Format(" ({0})", sb.ToString().Substring(1)) : string.Empty);
         }
     }
 
